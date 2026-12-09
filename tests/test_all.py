@@ -744,7 +744,7 @@ try:
     assert r.status_code == 200 and r.json()["result"]["serverInfo"]["name"] == "mcp-hub", r.text
     assert "Daten Dritter" in r.json()["result"]["instructions"]
     names = [t["name"] for t in rpc("tools/list").json()["result"]["tools"]]
-    assert len(names) == 91 and "mail_send" in names, names
+    assert len(names) == 92 and "mail_send" in names and "heartbeat" in names, names
     r = rpc("tools/call", {"name": "list_services", "arguments": {}}).json()["result"]
     assert not r.get("isError") and "cloud" in r["content"][0]["text"], r
     r = rpc("tools/call", {"name": "calendar_events", "arguments": {"service": "cloud", "start": "2026-11-01", "end": "2027-01-01"}}).json()["result"]
