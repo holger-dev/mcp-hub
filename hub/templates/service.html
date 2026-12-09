@@ -1,0 +1,73 @@
+{% extends "base.html" %}{% block body %}
+{% set preset = cfg.preset or preset_q or 'custom' %}
+<section class="card"><h1>{% if svc %}{{ svc.label }} bearbeiten{% else %}{% if kind == 'mail' %}Mailkonto{% elif kind == 'bookstack' %}BookStack-Wiki{% elif kind == 'osticket' %}osTicket{% elif kind == 'kuma' %}Kuma-Lebenszeichen{% else %}{{ presets[preset] }}{% endif %} hinzufügen{% endif %}</h1>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Bezeichnung<input name="label" value="{{ label or '' }}" placeholder="z. B. Firma" required></label>
+{% if not svc %}<label>Kurzname für Claude (klein, ohne Leerzeichen)<input name="name" value="{{ name or '' }}" placeholder="z. B. firma" pattern="[a-z0-9-]*"></label>{% endif %}
+
+{% if kind == 'bookstack' %}
+<label>Adresse des Wikis<input name="base_url" type="url" value="{{ cfg.base_url or '' }}" placeholder="https://wiki.example.de" required></label>
+<p class="meta">Den API-Token erzeugst du im Wiki in deinem Profil unter „API-Tokens“. Er besteht aus Token-ID und Token-Secret. Dein Wiki-Nutzer braucht das Recht „Zugriff auf System-API“.</p>
+<div class="grid2"><label>Token-ID<input name="username" value="{{ cfg.username or '' }}" autocomplete="off" required></label>
+<label>Token-Secret<input name="password" type="password" autocomplete="new-password" {{ 'required' if not svc }} placeholder="{{ 'unverändert lassen = leer' if svc }}"></label></div>
+{% elif kind == 'osticket' %}
+<label>Adresse von osTicket<input name="base_url" type="url" value="{{ cfg.base_url or '' }}" placeholder="https://support.example.de" required></label>
+<p class="meta">Voraussetzung ist das Plugin „Hub API“ in osTicket (Ordner <code>hub-api</code> nach <code>include/plugins/</code>, dann unter Verwalten → Plugins hinzufügen, eine Instanz anlegen und aktivieren). Den API-Key erzeugst du in osTicket unter Verwalten → API für die IP-Adresse dieses Servers und trägst ihn hier und im Plugin ein.</p>
+<label>API-Key<input name="password" type="password" autocomplete="new-password" {{ 'required' if not svc }} placeholder="{{ 'unverändert lassen = leer' if svc }}"></label>
+{% elif kind == 'kuma' %}
+<label>Adresse von Uptime Kuma<input name="base_url" type="url" value="{{ cfg.base_url or '' }}" placeholder="https://status.example.de" required></label>
+<p class="meta">Lege in Kuma je Aufgabe einen Monitor vom Typ „Push“ an und trage hier pro Zeile <code>name=token</code> ein (statt des Tokens geht auch die ganze Push-Adresse). Claude ruft dann <code>heartbeat(name, status, msg)</code> auf. Die Tokens werden verschlüsselt abgelegt; beim Bearbeiten leer lassen = unverändert.{% if cfg.names %} Eingerichtet: {{ cfg.names|join(', ') }}.{% endif %}</p>
+<label>Push-Tokens<textarea name="password" rows="3" autocomplete="off" {{ 'required' if not svc }} placeholder="mailcheck=AbCd1234&#10;standup=EfGh5678"></textarea></label>
+{% elif kind == 'mail' %}
+<div class="grid"><label>IMAP-Server<input name="imap_host" value="{{ cfg.imap_host or '' }}" required></label>
+<label>Port<input name="imap_port" value="{{ cfg.imap_port or 993 }}" inputmode="numeric"></label>
+<label>Sicherheit<select name="imap_security"><option value="ssl" {{ 'selected' if cfg.imap_security != 'starttls' }}>SSL/TLS</option><option value="starttls" {{ 'selected' if cfg.imap_security == 'starttls' }}>STARTTLS</option></select></label></div>
+<div class="grid"><label>SMTP-Server (leer = kein Senden)<input name="smtp_host" value="{{ cfg.smtp_host or '' }}"></label>
+<label>Port<input name="smtp_port" value="{{ cfg.smtp_port or 587 }}" inputmode="numeric"></label>
+<label>Sicherheit<select name="smtp_security"><option value="starttls" {{ 'selected' if cfg.smtp_security != 'ssl' }}>STARTTLS</option><option value="ssl" {{ 'selected' if cfg.smtp_security == 'ssl' }}>SSL/TLS</option></select></label></div>
+<div class="grid2"><label>Absenderadresse<input name="from_address" type="email" value="{{ cfg.from_address or '' }}"></label>
+<label>Absendername<input name="from_name" value="{{ cfg.from_name or '' }}"></label></div>
+<details><summary>Ordner und Gesendet-Kopie</summary>
+<p class="meta">Nur ausfüllen, wenn die Ordner nicht automatisch gefunden werden.</p>
+<div class="grid"><label>Entwürfe<input name="drafts_folder" value="{{ cfg.drafts_folder or '' }}"></label>
+<label>Gesendet<input name="sent_folder" value="{{ cfg.sent_folder or '' }}"></label>
+<label>Papierkorb<input name="trash_folder" value="{{ cfg.trash_folder or '' }}"></label></div>
+<label class="inline"><input type="checkbox" name="save_sent" value="1" {{ 'checked' if cfg.save_sent is not defined or cfg.save_sent in [true, '1'] }}> Gesendete Mails im Gesendet-Ordner ablegen (bei Gmail abschalten)</label></details>
+{% else %}
+<input type="hidden" name="preset" value="{{ preset }}">
+{% if preset == 'nextcloud' %}
+<label>Adresse der Nextcloud<input name="base_url" type="url" value="{{ cfg.base_url or '' }}" placeholder="https://cloud.example.de" required></label>
+<p class="meta">Als Passwort ein App-Passwort verwenden (Nextcloud: Einstellungen, Sicherheit, Geräte und Sitzungen).</p>
+{% elif preset == 'icloud' %}
+<p class="meta">Benutzername ist deine Apple-ID. Als Passwort ein anwendungsspezifisches Passwort von account.apple.com verwenden, nicht das Apple-ID-Passwort.</p>
+{% else %}
+<label>CalDAV-Adresse (Kalender)<input name="caldav_url" type="url" value="{{ cfg.caldav_url or '' }}" placeholder="https://…"></label>
+<label>CardDAV-Adresse (Kontakte)<input name="carddav_url" type="url" value="{{ cfg.carddav_url or '' }}" placeholder="https://…"></label>
+{% endif %}
+{% if preset != 'custom' %}
+<label class="inline"><input type="checkbox" name="use_cal" value="1" {{ 'checked' if not svc and cfg.use_cal is not defined or cfg.use_cal == '1' or cfg.caldav_url }}> Kalender</label>
+<label class="inline"><input type="checkbox" name="use_card" value="1" {{ 'checked' if not svc and cfg.use_card is not defined or cfg.use_card == '1' or cfg.carddav_url }}> Kontakte</label>
+{% if preset == 'nextcloud' %}<label class="inline"><input type="checkbox" name="use_deck" value="1" {{ 'checked' if cfg.use_deck == '1' or (cfg.use_deck is not defined and (cfg.deck is not defined or cfg.deck)) }}> Deck-Boards (Aufgaben und Projekte)</label>
+<label class="inline"><input type="checkbox" name="use_files" value="1" {{ 'checked' if cfg.use_files == '1' or (cfg.use_files is not defined and cfg.files) }}> Dateien (suchen, lesen, anlegen, ändern, verschieben, löschen)</label>
+<label class="inline"><input type="checkbox" name="use_planner" value="1" {{ 'checked' if cfg.use_planner == '1' or (cfg.use_planner is not defined and cfg.planner) }}> School Planner (Unterricht planen, Stunden und Elemente bearbeiten)</label>
+<label class="inline"><input type="checkbox" name="use_ledger" value="1" {{ 'checked' if cfg.use_ledger == '1' or (cfg.use_ledger is not defined and cfg.ledger) }}> NextLedger (Kunden, Vorgänge, Rechnungen, Angebote, Buchungen)</label>
+<label>Dateizugriff nur in diesem Ordner (leer = die ganze Cloud)<input name="files_root" value="{{ cfg.files_root or '' }}" placeholder="z. B. Claude oder Projekte/Ablage"></label>{% endif %}
+{% endif %}
+<label>Zeitzone<input name="timezone" value="{{ cfg.timezone or 'Europe/Berlin' }}"></label>
+{% endif %}
+
+{% if kind not in ['bookstack', 'osticket', 'kuma'] %}<div class="grid2"><label>Benutzername<input name="username" value="{{ cfg.username or '' }}" autocomplete="off" required></label>
+<label>Passwort / App-Passwort<input name="password" type="password" autocomplete="new-password" {{ 'required' if not svc }} placeholder="{{ 'unverändert lassen = leer' if svc }}"></label></div>{% endif %}
+
+<fieldset><legend>Was darf Claude hier?</legend>
+<label class="inline"><input type="checkbox" name="p_read" value="1" {{ 'checked' if perms.read }}> Lesen und suchen</label>
+<label class="inline"><input type="checkbox" name="p_organize" value="1" {{ 'checked' if perms.organize }}> {% if kind == 'bookstack' %}Organisieren (Seiten und Kapitel anlegen, Seiten ändern und löschen){% elif kind == 'osticket' %}Organisieren (interne Notizen, Status ändern, zuweisen, Tickets anlegen){% elif kind == 'kuma' %}Lebenszeichen senden (aus = Werkzeug abgeschaltet){% else %}Organisieren (verschieben, markieren, in den Papierkorb; Termine und Kontakte ändern){% endif %}</label>
+{% if kind == 'osticket' %}<label class="inline"><input type="checkbox" name="p_send" value="1" {{ 'checked' if perms.send }}> Antworten an Nutzer senden (immer erst nach deiner Freigabe)</label>{% endif %}
+{% if kind == 'mail' %}<label class="inline"><input type="checkbox" name="p_draft" value="1" {{ 'checked' if perms.draft }}> Entwürfe anlegen</label>
+<label class="inline"><input type="checkbox" name="p_send" value="1" {{ 'checked' if perms.send }}> Senden (immer erst nach deiner Freigabe)</label>{% endif %}
+</fieldset>
+<p class="meta">Beim Speichern wird die Verbindung getestet. Das Passwort, Token-Secret bzw. der API-Key wird verschlüsselt abgelegt und nie wieder angezeigt.</p>
+<p class="row"><button>Speichern und testen</button><a class="button secondary" href="/">Abbrechen</a></p></form>
+{% if svc %}<form method="post" class="danger-zone"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="delete">
+<button class="danger small">Dienst entfernen</button></form>{% endif %}
+</section>{% endblock %}

@@ -1,0 +1,10 @@
+# Nie einchecken: Schlüssel und Nutzerdaten
+.env
+data/
+*.sqlite3
+docker-compose.override.yml
+# Erzeugt
+dist/
+__pycache__/
+.pytest_cache/
+.venv/

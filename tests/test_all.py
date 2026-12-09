@@ -1,0 +1,771 @@
+"""Prüft Parser, DAV-Werkzeuge (gegen Test-Server) und den kompletten Web/OAuth/MCP-Ablauf.
+Aufruf:  python tests/test_all.py"""
+import base64, hashlib, json, os, re, subprocess, sys, tempfile, time
+from urllib.parse import parse_qs, urlparse
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from cryptography.fernet import Fernet
+
+tmp = tempfile.mkdtemp()
+os.environ.update(HUB_MASTER_KEY=Fernet.generate_key().decode(), HUB_SESSION_SECRET="x" * 40, HUB_DATA_DIR=tmp,
+                  HUB_BASE_URL="http://localhost:8765", HUB_ALLOWED_REDIRECTS="http://localhost:9999/cb")
+import requests
+import fake_dav
+from hub import actions, crypto, dav, db, mail, tools
+
+# Konto 1 ist das Testkonto; alle direkten Werkzeugaufrufe unten laufen in seinem Namen.
+db.x("INSERT INTO users(id,username,is_admin,created) VALUES(1,'mia',1,?)", (time.time(),))
+db.set_user(1)
+
+# ---------- Parser ----------
+assert mail.mutf7_encode("Entwürfe") == "Entw&APw-rfe" and mail.mutf7_decode("Entw&APw-rfe") == "Entwürfe"
+assert mail.mutf7_decode(mail.mutf7_encode("Gelöschte & alte Dinge")) == "Gelöschte & alte Dinge"
+assert mail.imap_date("2026-11-08") == "8-Nov-2026" and mail.expand_set("3:5,9") == [3, 4, 5, 9]
+fetch = [(b'1 (UID 42 RFC822.SIZE 900 BODY[HEADER.FIELDS (FROM SUBJECT)] {60}',
+          b'From: =?utf-8?q?J=C3=BCrgen?= <j@example.org>\r\nSubject: Hallo\r\n\r\n'), b' FLAGS (\\Seen \\Flagged))']
+meta, body = mail.parse_fetch(fetch)[0]
+f = mail.meta_fields(meta)
+assert f["uid"] == 42 and "\\Flagged" in f["flags"] and f["size"] == 900, f
+msg = mail.build_message({"username": "a@b.de", "from_name": "Mia"}, ["x@y.de"], subject="Prüfung", body="Grüße")
+assert "x@y.de" in msg["To"] and msg["Message-ID"]
+assert "Hallo Welt" in mail.html_to_text("<html><head><style>x</style></head><body><p>Hallo <b>Welt</b></p></body></html>")
+ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Lange\\, Zeile mit Umbruch und noch mehr Text damit gefal\r\n tet wird\r\nDTSTART;TZID=Europe/Berlin:20261118T150000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+ev = dav.parse(ics)[0].find("VEVENT")[0]
+assert dav.event_summary(ev)["summary"].startswith("Lange, Zeile") and "gefaltet" in dav.event_summary(ev)["summary"]
+assert dav.event_summary(ev)["start"] == "2026-11-18T15:00 [Europe/Berlin]"
+assert dav.event_summary(ev, "Europe/Berlin")["start"] == "2026-11-18T15:00"
+assert dav.show_time("", "20261118T170000Z", "Europe/Berlin") == "2026-11-18T18:00"
+assert dav.show_time("VALUE=DATE", "20261119", "Europe/Berlin", end_of_all_day=True) == "2026-11-18"
+class _R:  # Antwort mit verbotenem Steuerzeichen, wie sie manche Server liefern
+    content = b'<d:multistatus xmlns:d="DAV:"><d:response><d:href>/a</d:href><d:propstat><d:prop><d:displayname>A\x0bB&#11;C</d:displayname></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>'
+    url = "http://x/"; status_code = 207; headers = {}
+assert dav.Dav.multistatus(_R)[0][1]["{DAV:}displayname"].text == "ABC"
+assert dav.parse(dav.serialize(dav.parse(ics)[0]))[0].find("VEVENT")[0].get("SUMMARY") == ev.get("SUMMARY")
+assert dav.clean_etag('W/"abc-gzip"') == '"abc"' and dav.clean_etag('"abc"') == '"abc"' and dav.clean_etag("") == ""
+assert dav.to_utc("2026-11-18T15:00", "Europe/Berlin") == "20261118T140000Z"
+assert dav.to_utc("2026-07-01T15:00", "Europe/Berlin") == "20260701T130000Z"
+secret = crypto.totp_new()
+assert crypto.totp_verify(secret, crypto.totp_code(secret, int(time.time()) // 30)) is not None
+assert crypto.check_pw("geheim-geheim", crypto.hash_pw("geheim-geheim")) and not crypto.check_pw("x", crypto.hash_pw("y"))
+print("Parser und Krypto: ok")
+
+# ---------- DAV-Werkzeuge gegen Test-Server ----------
+fake_dav.start(8766)
+def add(name, perms=(1, 1, 0, 0), pw="geheim"):
+    db.x("INSERT INTO services(user_id,name,label,kind,config,secret,p_read,p_organize,p_draft,p_send,created) VALUES(1,?,?,?,?,?,?,?,?,?,?)",
+         (name, name.title(), "dav", json.dumps({"username": "u", "caldav_url": "http://127.0.0.1:8766/dav/",
+          "carddav_url": "http://127.0.0.1:8766/dav/"}), crypto.enc(pw), *perms, time.time()))
+add("cloud"); add("nurlesen", (1, 0, 0, 0)); add("falsch", pw="nope")
+T = tools
+cl = T.calendar_list("cloud")
+assert [(c["name"], c["quelle"], c["rechte"]) for c in cl["kalender"]] == [
+    ("Privat", "eigene", "lesen und schreiben"), ("Termine", "Gruppe Kollegium", "nur lesen")], cl
+assert any("Gruppen/Freigaben laut Server: 2" in t for t in cl["suche"]) and any("/dav/principals/weg/" in t for t in cl["suche"]), cl
+fake_dav.STORE["/dav/cal/kuk/termine/konf.ics"] = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:k1\r\nSUMMARY:Lehrerkonferenz\r\nDTSTART:20261125T140000Z\r\nDTEND:20261125T160000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+ge = T.calendar_events("cloud", "2026-11-25", "2026-11-26")
+assert ge["kalender_abgefragt"] == 2 and ge["termine"][0]["summary"] == "Lehrerkonferenz" and ge["termine"][0]["quelle"] == "Gruppe Kollegium" and ge["termine"][0]["start"] == "2026-11-25T15:00", ge
+del fake_dav.STORE["/dav/cal/kuk/termine/konf.ics"]
+db.x("INSERT INTO services(user_id,name,label,kind,config,secret,p_read,p_organize,p_draft,p_send,created) VALUES(1,?,?,?,?,?,1,0,0,0,?)",
+     ("direkt", "Direkt", "dav", json.dumps({"username": "u", "caldav_url": "http://127.0.0.1:8766/dav/cal/extern/direkt", "carddav_url": ""}), crypto.enc("geheim"), time.time()))
+dl = T.calendar_list("direkt")["kalender"]
+assert dl[0]["name"] == "Direkt" and dl[0]["quelle"] == "eingetragene Adresse" and {c["name"] for c in dl} == {"Direkt", "Privat", "Termine"}, dl
+db.x("DELETE FROM services WHERE name='direkt'")
+r = T.calendar_create_event("cloud", "Privat", "Zahnarzt; Kontrolle", "2026-11-20T09:30", "2026-11-20T10:00", location="Praxis")
+url = r["url"]
+evs = T.calendar_events("cloud", "2026-11-01", "2026-12-01")["termine"]
+assert len(evs) == 1 and evs[0]["summary"] == "Zahnarzt; Kontrolle" and evs[0]["start"] == "2026-11-20T09:30", evs
+T.calendar_update_event("cloud", url, summary="Zahnarzt", start="2026-11-21T09:30", end="2026-11-21T10:00")
+evs = T.calendar_events("cloud", "2026-11-01", "2026-12-01")["termine"]
+assert evs[0]["summary"] == "Zahnarzt" and evs[0]["start"].startswith("2026-11-21"), evs
+last = db.one("SELECT id FROM audit WHERE undo IS NOT NULL ORDER BY id DESC")["id"]
+actions.undo(last)
+assert T.calendar_events("cloud", "2026-11-01", "2026-12-01")["termine"][0]["summary"] == "Zahnarzt; Kontrolle"
+p = T.calendar_delete_event("cloud", url)
+assert p["status"] == "wartet_auf_freigabe" and len(T.calendar_events("cloud", "2026-11-01", "2026-12-01")["termine"]) == 1
+res = actions.execute(p["action_id"], "chat")
+assert T.calendar_events("cloud", "2026-11-01", "2026-12-01")["termine"] == []
+actions.undo(res["log_id"])
+assert len(T.calendar_events("cloud", "2026-11-01", "2026-12-01")["termine"]) == 1
+try:
+    actions.execute(p["action_id"], "chat"); raise SystemExit("doppelte Ausführung möglich!")
+except actions.ActionError:
+    pass
+r = T.calendar_create_event("cloud", "Privat", "Urlaub", "2026-12-24", "2026-12-26", all_day=True)
+day = lambda a, b: [e["summary"] for e in T.calendar_events("cloud", a, b)["termine"] if e["all_day"]]
+assert day("2026-12-27", "2026-12-28") == [] and day("2026-12-23", "2026-12-24") == []      # Tagesgrenzen
+assert day("2026-12-26", "2026-12-27") == ["Urlaub"] and day("2026-12-24", "2026-12-25") == ["Urlaub"]
+ue = [e for e in T.calendar_events("cloud", "2026-12-01", "2027-01-01")["termine"] if e["all_day"]][0]
+assert (ue["start"], ue["end"]) == ("2026-12-24", "2026-12-26"), ue
+raw = fake_dav.STORE[urlparse(r["url"]).path]
+assert "DTSTART;VALUE=DATE:20261224" in raw and "DTEND;VALUE=DATE:20261227" in raw
+
+r = T.calendar_create_event("cloud", "Privat", "Klavier", "2027-03-02T16:00", "2027-03-02T17:30", rrule="FREQ=WEEKLY;BYDAY=TU")
+raw = fake_dav.STORE[urlparse(r["url"]).path]
+assert "BEGIN:VTIMEZONE" in raw and "DTSTART;TZID=Europe/Berlin:20270302T160000" in raw and "RRULE:FREQ=WEEKLY;BYDAY=TU" in raw
+assert "TZOFFSETTO:+0200" in raw and "BYMONTH=3;BYDAY=-1SU" in raw and "BYMONTH=10;BYDAY=-1SU" in raw
+kl = [e for e in T.calendar_events("cloud", "2027-03-01", "2027-03-05")["termine"] if e["summary"] == "Klavier"][0]
+assert kl["start"] == "2027-03-02T16:00" and kl["recurring"] and kl["rrule"] == "FREQ=WEEKLY;BYDAY=TU", kl
+try:
+    T.calendar_create_event("cloud", "Privat", "x", "2027-01-01T10:00", "2027-01-01T11:00", rrule="jeden Dienstag"); raise SystemExit("Regel ungeprüft")
+except tools.ToolError:
+    pass
+del fake_dav.STORE[urlparse(r["url"]).path]
+assert dav.vtimezone("Asia/Tokyo", 2027).children[0].get("TZOFFSETTO") == "+0900"
+ny = dav.serialize(dav.vtimezone("America/New_York", 2027))
+assert "BYMONTH=3;BYDAY=2SU" in ny and "BYMONTH=11;BYDAY=1SU" in ny and "TZOFFSETTO:-0400" in ny, ny
+c = T.contacts_create("cloud", "Erika Mustermann", "Kontakte", ["erika@example.org"], ["+49 40 123"], "Muster GmbH",
+                      birthday="1980-05-17", street="Musterweg 1", postal_code="22929", city="Kasseburg")
+k0 = T.contacts_search("cloud", "erika", "Kontakte")["kontakte"][0]
+assert k0["birthday"] == "1980-05-17" and k0["addresses"] == ["Musterweg 1, Kasseburg, 22929"], k0
+T.contacts_update("cloud", c["url"], city="Hamburg", street="Neuer Weg 2", postal_code="20095", birthday="")
+k0 = T.contacts_search("cloud", "erika", "Kontakte")["kontakte"][0]
+assert k0["birthday"] == "" and k0["addresses"] == ["Neuer Weg 2, Hamburg, 20095"] and k0["org"] == "Muster GmbH", k0
+found = T.contacts_search("cloud", "erika", "Kontakte")
+assert found["gesamt"] == 1 and found["kontakte"][0]["org"] == "Muster GmbH"
+T.contacts_update("cloud", c["url"], phones=["+49 40 999"], note_text="Stammkundin")
+k = T.contacts_search("cloud", "stammkundin", "Kontakte")["kontakte"][0]
+assert k["phones"] == ["+49 40 999"] and k["emails"] == ["erika@example.org"], k
+fake_dav.STORE["/dav/card/u/contacts/grp.vcf"] = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:g1\r\nFN:Familie\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nEND:VCARD\r\n"
+fake_dav.STORE["/dav/card/u/contacts/foto.vcf"] = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:f1\r\nFN:Max Foto\r\nitem1.EMAIL;type=INTERNET:max@example.org\r\nPHOTO;ENCODING=b:" + "A" * 400 + "\r\nEND:VCARD\r\n"
+p = T.contacts_copy("cloud", "cloud", "Kontakte", "Alt")
+assert "3 Kontakt" in p["preview"], p
+res = actions.execute(p["action_id"], "chat")
+assert res["neu"] == 2 and res["gruppen_ausgelassen"] == 1, res
+assert "A" * 400 in fake_dav.STORE["/dav/card/u/alt/f1.vcf"].replace("\r\n ", "")
+assert "PHOTO" in T.contacts_raw("cloud", "http://127.0.0.1:8766/dav/card/u/contacts/foto.vcf")["vcard"]
+res2 = actions.execute(T.contacts_copy("cloud", "cloud", "Kontakte", "Alt")["action_id"], "chat")
+assert res2["neu"] == 0 and res2["uebersprungen_weil_vorhanden"] == 2, res2
+actions.undo(res["log_id"])
+assert not [k for k in fake_dav.STORE if k.startswith("/dav/card/u/alt/")]
+for i in range(3):  # dieselbe Person dreimal in der Quelle: nur eine Kopie darf entstehen
+    fake_dav.STORE[f"/dav/card/u/contacts/dup{i}.vcf"] = f"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:dup-{i}\r\nFN:Doppelt Gemoppelt\r\nTEL:123\r\nEND:VCARD\r\n"
+res3 = actions.execute(T.contacts_copy("cloud", "cloud", "Kontakte", "Alt")["action_id"], "chat")
+assert res3["neu"] == 3 and res3["uebersprungen_weil_vorhanden"] == 2, res3
+actions.undo(res3["log_id"])
+for i in range(3):
+    del fake_dav.STORE[f"/dav/card/u/contacts/dup{i}.vcf"]
+for bad, exc in ((lambda: T.calendar_create_event("nurlesen", "Privat", "x", "2026-01-01T10:00", "2026-01-01T11:00"), tools.ToolError),
+                 (lambda: T.calendar_list("falsch"), tools.ToolError),
+                 (lambda: T.calendar_update_event("cloud", "http://evil.example/x.ics", summary="x"), tools.ToolError),
+                 (lambda: T.mail_folders("cloud"), tools.ToolError)):
+    try:
+        bad(); raise SystemExit("Schutz greift nicht")
+    except exc:
+        pass
+db.set_user_field(1, confirm_web=1)
+p = T.contacts_delete("cloud", [c["url"]])
+try:
+    actions.execute(p["action_id"], "chat"); raise SystemExit("Web-Freigabe umgangen")
+except actions.ActionError:
+    pass
+actions.execute(p["action_id"], "web")
+assert T.contacts_search("cloud", "erika", "Kontakte")["gesamt"] == 0
+db.set_user_field(1, confirm_web=0)
+# Dauer statt Endzeit (IServ), Freigabe-Bezeichnung
+iv = dav.parse("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:d\r\nSUMMARY:Konferenz\r\nDTSTART:20261118T133000Z\r\nDURATION:PT1H30M\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:e\r\nSUMMARY:Fahrt\r\nDTSTART;VALUE=DATE:20261112\r\nDURATION:P8D\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")[0].find("VEVENT")
+a1, a2 = dav.event_summary(iv[0], "Europe/Berlin"), dav.event_summary(iv[1], "Europe/Berlin")
+assert (a1["start"], a1["end"]) == ("2026-11-18T14:30", "2026-11-18T16:00"), a1
+assert (a2["start"], a2["end"], a2["all_day"]) == ("2026-11-12", "2026-11-19", True), a2
+
+# ---------- Nextcloud Deck gegen Test-Server ----------
+import fake_deck
+fake_deck.start(8768)
+db.x("INSERT INTO services(user_id,name,label,kind,config,secret,p_read,p_organize,p_draft,p_send,created) VALUES(1,?,?,?,?,?,1,1,0,0,?)",
+     ("nc", "NC", "dav", json.dumps({"username": "mia", "preset": "nextcloud", "base_url": "http://127.0.0.1:8768",
+      "caldav_url": "http://127.0.0.1:8766/dav/", "carddav_url": "", "files": True, "planner": True, "ledger": True}),
+      crypto.enc("geheim"), time.time()))
+b = T.deck_boards("nc")["boards"]
+assert b[0]["titel"] == "Next Deck" and b[0]["labels"][0]["titel"] == "Wichtig" and b[0]["darf_bearbeiten"], b
+k = T.deck_create_card("nc", 1, 10, "Release 2.3 vorbereiten", "Changelog schreiben", due="2026-11-27", label_ids=[5], assign=["mia"])
+kid = k["karte"]["id"]
+assert k["karte"]["faellig"] == "2026-11-27T23:59" and k["karte"]["labels"][0]["titel"] == "Wichtig" and k["karte"]["zugewiesen"] == ["mia"], k
+assert fake_deck.CARDS[kid]["duedate"] == "2026-11-27T22:59:00+00:00"           # 23:59 Berlin = 22:59 UTC
+ks = T.deck_create_card("nc", 1, 10, "Sommer", due="2026-07-01T09:00")           # Sommerzeit: zwei Stunden Abstand
+assert fake_deck.CARDS[ks["karte"]["id"]]["duedate"] == "2026-07-01T07:00:00+00:00" and ks["karte"]["faellig"] == "2026-07-01T09:00"
+T.action_undo(ks["log_id"])
+bd = T.deck_board("nc", 1)["stapel"]
+assert [s["titel"] for s in bd] == ["Offen", "Erledigt"] and bd[0]["karten"][0]["titel"] == "Release 2.3 vorbereiten", bd
+u = T.deck_update_card("nc", 1, 10, kid, title="Release 2.3", due="2026-12-01T10:00", done=True, remove_label_ids=[5])
+assert u["karte"]["titel"] == "Release 2.3" and u["karte"]["faellig"] == "2026-12-01T10:00" and u["karte"]["erledigt"] and not u["karte"]["labels"], u
+assert u["karte"]["beschreibung"] == "Changelog schreiben"                    # unveränderte Felder bleiben
+T.action_undo(u["log_id"])
+back = T.deck_card("nc", 1, 10, kid)
+assert back["titel"] == "Release 2.3 vorbereiten" and back["faellig"] == "2026-11-27T23:59" and not back["erledigt"], back
+mv = T.deck_move_card("nc", 1, 10, kid, 11)
+assert fake_deck.CARDS[kid]["stackId"] == 11
+T.action_undo(mv["log_id"]); assert fake_deck.CARDS[kid]["stackId"] == 10
+d1 = T.deck_update_card("nc", 1, 10, kid, done=True); stamp = fake_deck.CARDS[kid]["done"]
+assert d1["karte"]["erledigt"] and isinstance(stamp, str) and d1["karte"]["beschreibung"] == "Changelog schreiben" and d1["karte"]["faellig"] == "2026-11-27T23:59"
+time.sleep(1.1); T.deck_update_card("nc", 1, 10, kid, done=True, title="Release 2.3 vorbereiten")
+assert fake_deck.CARDS[kid]["done"] == stamp                                   # Zeitpunkt bleibt erhalten
+assert not T.deck_update_card("nc", 1, 10, kid, done=False)["karte"]["erledigt"] and fake_deck.CARDS[kid]["done"] is None
+db.x("UPDATE services SET config=json_set(config,'$.deck',json('false')) WHERE name='nc'")
+try:
+    T.deck_boards("nc"); raise SystemExit("Deck-Schalter greift nicht")
+except tools.ToolError as e:
+    assert "abgeschaltet" in str(e)
+assert T.list_services()["dienste"][[d["service"] for d in T.list_services()["dienste"]].index("nc")]["deck"] is False
+db.x("UPDATE services SET config=json_set(config,'$.deck',json('true')) WHERE name='nc'")
+T.deck_comment("nc", kid, "Bitte bis Freitag.")
+assert T.deck_card("nc", 1, 10, kid)["kommentar_liste"][0]["text"] == "Bitte bis Freitag."
+assert T.deck_create_stack("nc", 1, "Warten")["titel"] == "Warten"
+pd = T.deck_delete_card("nc", 1, 10, kid)
+assert "Release 2.3 vorbereiten" in pd["preview"] and kid in fake_deck.CARDS
+T.action_confirm(pd["action_id"]); assert kid not in fake_deck.CARDS
+k2 = T.deck_create_card("nc", 1, 10, "Kurz"); T.action_undo(k2["log_id"]); assert not fake_deck.CARDS
+for bad in (lambda: T.deck_boards("cloud"), lambda: T.deck_create_card("nurlesen", 1, 10, "x"), lambda: T.deck_card("nc", 1, 10, 999)):
+    try:
+        bad(); raise SystemExit("Deck-Schutz greift nicht")
+    except tools.ToolError:
+        pass
+assert T.list_services()["dienste"][[d["service"] for d in T.list_services()["dienste"]].index("nc")]["deck"] is True
+
+# ---------- Nextcloud-Dateien gegen Test-Server ----------
+FS = fake_deck.FILES
+ls = T.files_list("nc", "/")["eintraege"]
+assert [(e["name"], e["art"]) for e in ls] == [("Claude", "ordner"), ("Dokumente", "ordner"), ("notiz.txt", "datei")], ls
+assert T.files_read("nc", "/notiz.txt")["text"] == "Hallo aus der Cloud"
+assert T.files_read("nc", "Dokumente/Vertrag 2026.txt")["text"] == "Vertragstext"          # Leerzeichen im Namen
+sr = T.files_search("nc", "vertrag")["treffer"]
+assert len(sr) == 1 and sr[0]["pfad"] == "/Dokumente/Vertrag 2026.txt", sr
+w1 = T.files_write("nc", "Projekte/2026/Plan.md", "# Plan\n\nGrüße")
+assert FS["/Projekte/2026/Plan.md"].decode() == "# Plan\n\nGrüße" and "/Projekte/2026" in fake_deck.DIRS
+try:
+    T.files_write("nc", "Projekte/2026/Plan.md", "anders"); raise SystemExit("Überschreiben ohne Erlaubnis")
+except tools.ToolError as e:
+    assert "gibt es schon" in str(e)
+w2 = T.files_write("nc", "Projekte/2026/Plan.md", "Version 2", overwrite=True)
+assert FS["/Projekte/2026/Plan.md"] == b"Version 2"
+T.action_undo(w2["log_id"]); assert FS["/Projekte/2026/Plan.md"].decode() == "# Plan\n\nGrüße"
+mvf = T.files_move("nc", "Projekte/2026/Plan.md", "Projekte/2026/Jahresplan.md")
+assert "/Projekte/2026/Jahresplan.md" in FS and "/Projekte/2026/Plan.md" not in FS
+T.action_undo(mvf["log_id"]); assert "/Projekte/2026/Plan.md" in FS and "/Projekte/2026/Jahresplan.md" not in FS
+cp = T.files_move("nc", "notiz.txt", "Dokumente/notiz-kopie.txt", copy=True)
+assert "/notiz.txt" in FS and "/Dokumente/notiz-kopie.txt" in FS
+try:
+    T.files_move("nc", "notiz.txt", "Dokumente/notiz-kopie.txt"); raise SystemExit("Ziel überschrieben")
+except tools.ToolError as e:
+    assert "gibt es schon" in str(e), e
+T.action_undo(cp["log_id"]); assert "/Dokumente/notiz-kopie.txt" not in FS
+fd = T.files_delete("nc", "Projekte/2026/Plan.md")
+assert "/Projekte/2026/Plan.md" in fd["preview"] and "/Projekte/2026/Plan.md" in FS
+T.action_confirm(fd["action_id"]); assert "/Projekte/2026/Plan.md" not in FS
+T.action_undo(w1["log_id"]) if False else None
+for bad in (lambda: T.files_read("nc", "../../etc/passwd"), lambda: T.files_read("nc", "gibtsnicht.txt"),
+            lambda: T.files_delete("nc", "/"), lambda: T.files_list("cloud", "/"), lambda: T.files_write("nurlesen", "x.txt", "x")):
+    try:
+        bad(); raise SystemExit("Datei-Schutz greift nicht")
+    except tools.ToolError:
+        pass
+# Beschränkung auf einen Ordner
+db.x("UPDATE services SET config=json_set(config,'$.files_root','Claude') WHERE name='nc'")
+assert [e["name"] for e in T.files_list("nc", "/")["eintraege"]] == ["intern.txt"]
+assert T.files_read("nc", "intern.txt")["text"] == "nur hier"
+T.files_write("nc", "neu.txt", "im Ordner"); assert FS["/Claude/neu.txt"] == b"im Ordner"
+try:
+    T.files_read("nc", "/notiz.txt"); raise SystemExit("Ordnerbeschränkung umgangen")
+except tools.ToolError:
+    pass
+assert [d for d in T.list_services()["dienste"] if d["service"] == "nc"][0]["dateien_nur_in"] == "/Claude"
+db.x("UPDATE services SET config=json_remove(config,'$.files_root') WHERE name='nc'")
+# Datei an Deck-Karte hängen: erst verknüpfen, sonst hochladen
+kk = T.deck_create_card("nc", 1, 10, "Mit Anhang")["karte"]["id"]
+a1 = T.deck_attach_file("nc", 1, 10, kk, "Dokumente/Vertrag 2026.txt")
+assert a1["art"] == "verknüpft" and fake_deck.SHARES[-1] == ("/Dokumente/Vertrag 2026.txt", "12", str(kk)), fake_deck.SHARES
+FS["/nolink.txt"] = b"geht nur per Upload"
+a2 = T.deck_attach_file("nc", 1, 10, kk, "nolink.txt")
+assert a2["art"] == "als Kopie hochgeladen" and b"geht nur per Upload" in fake_deck.UPLOADS[-1] and b'name="type"' in fake_deck.UPLOADS[-1]
+del fake_deck.CARDS[kk]
+db.x("UPDATE services SET config=json_set(config,'$.files',json('false')) WHERE name='nc'")
+try:
+    T.files_list("nc", "/"); raise SystemExit("Datei-Schalter greift nicht")
+except tools.ToolError as e:
+    assert "nicht eingeschaltet" in str(e)
+db.x("UPDATE services SET config=json_set(config,'$.files',json('true')) WHERE name='nc'")
+
+# ---------- School Planner gegen Test-Server ----------
+import fake_apps
+from hub import ncapps
+PC = fake_apps.COURSES
+ks = T.planner_courses("nc")["kurse"]
+assert [(k["name"], k["stunden"], k["naechste"], k["letzte"]) for k in ks] == [("Informatik 8a", 2, "2099-01-10", "2020-01-10"), ("Informatik 8b", 0, "", "")], ks
+ll = T.planner_lessons("nc", "2020-01-01", "2020-12-31")["stunden"]
+assert len(ll) == 1 and ll[0]["titel"] == "Variablen" and ll[0]["elemente"] == ["Einstieg", "Übung"] and ll[0]["stunde"] == 3, ll
+full = T.planner_lesson("nc", 11)
+assert full["reflexion"].startswith("Lief gut") and full["elemente"][0]["lehrerhinweis"] == "Nur 5 Minuten" and full["elemente"][0]["anhaenge"] == ["ab1.pdf"], full
+rc = T.planner_recap("nc", 1)
+assert [l["titel"] for l in rc["zuletzt"]] == ["Variablen"] and [l["titel"] for l in rc["als_naechstes"]] == ["Schleifen"], rc
+cl = T.planner_create_lesson("nc", 2, "2026-12-01", 4, "Bedingungen", goal="if/else anwenden", description="**Plan**",
+                             items=[{"title": "Einstieg", "description": "Alltagsbeispiel", "teacher_note": "Ampel zeigen", "published": True},
+                                    {"title": "Erarbeitung", "teacher_note": "Partnerarbeit"}])
+lid = cl["stunde_id"]; made = fake_apps.find_lesson(lid)[1]
+assert made["lessonDate"] == "2026-12-01" and made["lessonSlot"] == 4 and [i["teacherNote"] for i in made["items"]] == ["Ampel zeigen", "Partnerarbeit"]
+assert made["items"][0]["published"] is True and [i["sortOrder"] for i in made["items"]] == [0, 1] and cl["kurs"] == "Informatik 8b"
+ul = T.planner_update_lesson("nc", lid, date="2026-12-08", slot=1)
+assert (made["lessonDate"], made["lessonSlot"], made["title"]) == ("2026-12-08", 1, "Bedingungen")
+T.action_undo(ul["log_id"]); assert (made["lessonDate"], made["lessonSlot"]) == ("2026-12-01", 4)
+ai = T.planner_add_item("nc", lid, "Sicherung", "Merksatz", "Tafelbild fotografieren")
+iid = ai["element_id"]
+ui = T.planner_update_item("nc", iid, teacher_note="Heft statt Tafel", published=True, target_lesson_id=12)
+it = fake_apps.find_item(iid)
+assert it[0]["id"] == 12 and it[1]["teacherNote"] == "Heft statt Tafel" and it[1]["published"] is True
+T.action_undo(ui["log_id"]); it = fake_apps.find_item(iid)
+assert it[0]["id"] == lid and it[1]["teacherNote"] == "Tafelbild fotografieren" and it[1]["published"] is False
+pa = T.planner_attach("nc", iid, path="Dokumente/Vertrag 2026.txt")
+assert pa["datei"] == "Vertrag 2026.txt" and fake_apps.UPLOADS[-1][1] == "Vertrag 2026.txt" and b"Vertragstext" in fake_apps.UPLOADS[-1][2]
+cp2 = T.planner_copy_lesson("nc", lid, 1, "2026-12-02", 5)
+cc = fake_apps.find_lesson(cp2["stunde_id"])
+assert cc[0]["name"] == "Informatik 8a" and (cc[1]["lessonDate"], cc[1]["lessonSlot"]) == ("2026-12-02", 5) and len(cc[1]["items"]) == 3
+T.action_undo(cp2["log_id"]); assert fake_apps.find_lesson(cp2["stunde_id"])[1] is None
+pdl = T.planner_delete("nc", item_id=iid)
+assert "Sicherung" in pdl["preview"] and fake_apps.find_item(iid)[1] is not None
+T.action_confirm(pdl["action_id"]); assert fake_apps.find_item(iid)[1] is None
+pdl = T.planner_delete("nc", lesson_id=lid)
+assert "samt 2 Elementen" in pdl["preview"]; T.action_confirm(pdl["action_id"]); assert fake_apps.find_lesson(lid)[1] is None
+for bad in (lambda: T.planner_create_lesson("nc", 2, "2026-12-01", 9, "x"), lambda: T.planner_create_lesson("nc", 99, "2026-12-01", 1, "x"),
+            lambda: T.planner_create_lesson("nc", 2, "morgen", 1, "x"), lambda: T.planner_lesson("nc", 4711), lambda: T.planner_courses("cloud"),
+            lambda: T.planner_create_lesson("nurlesen", 1, "2026-12-01", 1, "x")):
+    try:
+        bad(); raise SystemExit("Planner-Schutz greift nicht")
+    except tools.ToolError:
+        pass
+# Kursseite: nach Änderungen neu erzeugen, aber nur bei schon veröffentlichten Kursen
+PB = fake_apps.PUBLISHED
+assert any(c == 1 for c, _ in PB) and not any(c == 2 for c, _ in PB), PB          # 8b hat keine Kursseite: nie von allein veröffentlicht
+n0 = len(PB)
+up = T.planner_update_item("nc", 112, published=True)
+assert up["kursseite"] == "Informatik 8a: Kursseite aktualisiert" and len(PB) == n0 + 1 and PB[-1] == (1, [111, 112]), (up, PB[-1])
+T.action_undo(up["log_id"]); assert PB[-1] == (1, [111]) and fake_apps.find_item(112)[1]["published"] is False
+n0 = len(PB)
+pl_ = T.planner_publish_lesson("nc", 11)
+assert pl_["geaendert"] == ["Übung"] and pl_["elemente_gesamt"] == 2 and pl_["kursseite_aktualisiert"] and pl_["kursseite"] == "https://kurse.example.de/1/"
+assert len(PB) == n0 + 1 and PB[-1] == (1, [111, 112])                           # zwei Elemente, eine Veröffentlichung
+back = T.planner_publish_lesson("nc", 11, published=False)
+assert back["geaendert"] == ["Einstieg", "Übung"] and PB[-1] == (1, [])
+T.action_undo(back["log_id"]); assert PB[-1] == (1, [111, 112])
+fake_apps.find_item(112)[1]["published"] = False
+fake_apps.PUBLISH_FAILS[0] = True
+soft = T.planner_update_item("nc", 112, teacher_note="x")
+assert "NICHT aktualisiert" in soft["kursseite"] and fake_apps.find_item(112)[1]["teacherNote"] == "x"       # Änderung bleibt, Hinweis kommt
+try:
+    T.planner_publish("nc", 1); raise SystemExit("Fehler beim Veröffentlichen verschluckt")
+except tools.ToolError as e:
+    assert "nicht aktualisiert" in str(e)
+T.action_undo(soft["log_id"]); assert fake_apps.find_item(112)[1]["teacherNote"] == ""                        # Rückgängig trotz Seitenfehler
+fake_apps.PUBLISH_FAILS[0] = False
+first = T.planner_publish("nc", 2)
+assert first["url"] == "https://kurse.example.de/2/" and PB[-1][0] == 2
+fake_apps.COURSES[1]["publishedUrl"] = None
+# Ausweichweg, wenn die App nur die Lese-Schnittstelle freigibt
+import datetime as _dt
+near = T.planner_create_lesson("nc", 2, _dt.date.today().isoformat(), 6, "Heute")["stunde_id"]
+fake_apps.CSRF_BLOCK[0] = True; ncapps._PLAN_CACHE.clear()
+lim = T.planner_courses("nc")
+assert "Reflexionen fehlen" in lim["hinweis"] and lim["kurse"][0]["name"] == "Informatik 8a"
+try:
+    T.planner_add_item("nc", near, "x"); raise SystemExit("CSRF-Fehler nicht erkannt")
+except tools.ToolError as e:
+    assert "nur für die Weboberfläche" in str(e), e
+fake_apps.CSRF_BLOCK[0] = False; ncapps._PLAN_CACHE.clear()
+
+# ---------- NextLedger gegen Test-Server ----------
+LG = fake_apps.L
+ov = T.ledger_overview("nc")
+assert ov["einnahmen_eur"] == 1190.0 and ov["ausgaben_eur"] == 23.8 and ov["offen_summe_eur"] == 1190.0 and ov["offene_rechnungen"][0]["kunde"] == "Beispiel GmbH", ov
+assert T.ledger_customers("nc", "byte")["kunden"][0]["ansprechperson"] == "Jana Beispiel"
+assert T.ledger_cases("nc")["vorgaenge"][0]["name"] == "Relaunch"
+dv = T.ledger_document("nc", "invoice", 9)
+assert dv["nummer"] == "RE-2026-001" and dv["positionen"][0]["einzelpreis_eur"] == 1000.0 and dv["steuersatz_prozent"] == 19.0, dv
+assert T.ledger_invoices("nc", status="paid")["rechnungen"] == [] and len(T.ledger_invoices("nc", status="open")["rechnungen"]) == 1
+nk = T.ledger_create_customer("nc", "Musterfirma", "Max Muster", city="Hamburg", email="max@muster.de")
+nv = T.ledger_create_case("nc", nk["kunde_id"], "Website")
+pi = T.ledger_create_invoice("nc", nv["vorgang_id"], [{"name": "Beratung", "quantity": 3, "unit_price_eur": 95.5, "description": "Workshop"},
+                                                       {"name": "Pauschale", "quantity": 1, "unit_price_eur": 10}],
+                             issue_date="2026-11-20", due_date="2026-12-04")
+assert "Musterfirma" in pi["preview"] and "Netto 296.50 EUR" in pi["preview"] and "USt 19 % 56.34 EUR" in pi["preview"] and "Gesamt 352.84 EUR" in pi["preview"], pi["preview"]
+assert len(LG["invoices"]) == 1                                                  # noch nichts angelegt
+ri = T.action_confirm(pi["action_id"])
+inv = LG["invoices"][-1]
+assert ri["nummer"] == inv["number"] and (inv["subtotalCents"], inv["taxCents"], inv["totalCents"], inv["status"]) == (29650, 5634, 35284, "open")
+assert inv["customerId"] == nk["kunde_id"] and ncapps.day(inv["issueDate"], "Europe/Berlin") == "2026-11-20" and ncapps.day(inv["dueDate"], "Europe/Berlin") == "2026-12-04"
+rows = LG["items"]["invoices"][inv["id"]]
+assert [(r["name"], r["quantity"], r["unitPriceCents"], r["totalCents"], r["positionType"]) for r in rows] == [("Beratung", 3, 9550, 28650, "custom"), ("Pauschale", 1, 1000, 1000, "custom")]
+LG["tax"]["isSmallBusiness"] = True
+po = T.ledger_create_offer("nc", nv["vorgang_id"], [{"name": "Konzept", "quantity": 2, "unit_price_eur": 400}], valid_until="2026-12-31")
+assert "keine Umsatzsteuer (Kleinunternehmer)" in po["preview"] and "Gesamt 800.00 EUR" in po["preview"]
+T.action_confirm(po["action_id"]); assert LG["offers"][-1]["status"] == "draft" and LG["offers"][-1]["taxCents"] == 0
+LG["tax"]["isSmallBusiness"] = False
+st = T.ledger_set_invoice_status("nc", 9, "paid")
+i9 = next(i for i in LG["invoices"] if i["id"] == 9)
+assert i9["status"] == "paid" and i9["greetingText"] == "Hallo" and i9["totalCents"] == 119000 and i9["number"] == "RE-2026-001", i9   # nichts geleert
+T.action_undo(st["log_id"]); assert i9["status"] == "open"
+bk = T.ledger_add_booking("nc", "expense", "Domain", 14.28, "2026-11-19", receipt_path="notiz.txt")
+ex = LG["expenses"][-1]
+assert ex["amountCents"] == 1428 and ncapps.day(ex["bookedAt"], "Europe/Berlin") == "2026-11-19" and fake_apps.UPLOADS[-1][0] == "expense" and bk["hinweis"] == ""
+T.action_undo(bk["log_id"]); assert all(e["name"] != "Domain" for e in LG["expenses"])
+T.ledger_add_booking("nc", "income", "Honorar", 500, "2026-11-19"); assert LG["incomes"][-1]["status"] == "paid"
+assert T.ledger_bookings("nc", "incomes")["summe_eur"] == 1690.0
+sp = T.ledger_save_pdf("nc", "invoice", 9)
+assert sp["pfad"] == "/NextLedger/Export/Rechnung-RE-2026-001.pdf" and fake_deck.FILES[sp["pfad"]].startswith(b"%PDF")
+for bad in (lambda: T.ledger_create_invoice("nc", 999, [{"name": "x", "quantity": 1, "unit_price_eur": 1}]),
+            lambda: T.ledger_create_invoice("nc", 5, []), lambda: T.ledger_create_invoice("nc", 5, [{"name": "x", "quantity": 1.5, "unit_price_eur": 1}]),
+            lambda: T.ledger_set_invoice_status("nc", 9, "storniert"), lambda: T.ledger_overview("cloud"),
+            lambda: T.ledger_create_customer("nurlesen", "x")):
+    try:
+        bad(); raise SystemExit("Ledger-Schutz greift nicht")
+    except tools.ToolError:
+        pass
+db.x("UPDATE services SET config=json_set(config,'$.ledger',json('false'),'$.planner',json('false')) WHERE name='nc'")
+for bad in (lambda: T.ledger_overview("nc"), lambda: T.planner_courses("nc")):
+    try:
+        bad(); raise SystemExit("App-Schalter greift nicht")
+    except tools.ToolError as e:
+        assert "nicht eingeschaltet" in str(e)
+db.x("UPDATE services SET config=json_set(config,'$.ledger',json('true'),'$.planner',json('true')) WHERE name='nc'")
+# ---------- osTicket gegen Test-Server ----------
+import fake_ost
+from hub import osticket as ostmod
+db.x("INSERT INTO services(user_id,name,label,kind,config,secret,p_read,p_organize,p_draft,p_send,created) VALUES(1,?,?,?,?,?,1,1,0,1,?)",
+     ("support", "Support", "osticket", json.dumps({"username": "api-key", "base_url": "http://127.0.0.1:8768/helpdesk"}), crypto.enc("ostkey"), time.time()))
+db.x("INSERT INTO services(user_id,name,label,kind,config,secret,p_read,p_organize,p_draft,p_send,created) VALUES(1,?,?,?,?,?,1,0,0,0,?)",
+     ("supportlesen", "Support lesen", "osticket", json.dumps({"username": "api-key", "base_url": "http://127.0.0.1:8768/helpdesk"}), crypto.enc("ostkey"), time.time()))
+db.x("INSERT INTO services(user_id,name,label,kind,config,secret,p_read,p_organize,p_draft,p_send,created) VALUES(1,?,?,?,?,?,1,1,0,1,?)",
+     ("supportfalsch", "Support falsch", "osticket", json.dumps({"username": "api-key", "base_url": "http://127.0.0.1:8768/helpdesk"}), crypto.enc("nope"), time.time()))
+OT = fake_ost.TICKETS
+ov = T.osticket_overview("support")
+assert ostmod._PREFIX["http://127.0.0.1:8768/helpdesk"] == "/api/http.php"            # Ausweichweg gefunden und gemerkt
+assert ov["agent"] == "Mia Beispiel" and [x["nummer"] for x in ov["meine_offenen"]] == ["100101"], ov
+assert [x["nummer"] for x in ov["nicht_zugewiesen"]] == ["100102"] and [x["nummer"] for x in ov["ueberfaellig"]] == ["100102"]
+assert ov["meine_offenen"][0]["geaendert"] == "2026-11-25 07:10" and ov["meine_offenen"][0]["von"] == "Sabine Kurz <s.kurz@example.org>"   # UTC -> Berlin
+assert [x["nummer"] for x in T.osticket_tickets("support")["tickets"]] == ["100101", "100102"]
+assert [x["nummer"] for x in T.osticket_tickets("support", state="closed")["tickets"]] == ["100103"]
+assert [x["nummer"] for x in T.osticket_tickets("support", state="all", query="drucker")["tickets"]] == ["100103"]
+assert [x["nummer"] for x in T.osticket_tickets("support", state="all", assigned="5")["tickets"]] == ["100103"]
+pg = T.osticket_tickets("support", state="all", limit=1)
+assert len(pg["tickets"]) == 1 and pg["weitere"] is True
+tk = T.osticket_ticket("support", "#100101")
+assert tk["antwort_geht_an"] == ["s.kurz@example.org"] and tk["antwort_kopie_an"] == ["hausmeister@example.org"] and tk["darf"]["antworten"]
+assert [e["art"] for e in tk["verlauf"]] == ["nachricht", "notiz"] and tk["verlauf"][0]["anhaenge"][0] == {"id": 77, "name": "foto.txt", "bytes": 12}
+assert tk["verlauf"][0]["zeit"] == "2026-11-20 08:30" and tk["status_id"] == 1
+assert T.osticket_ticket("support", "100101", max_chars=2000)["gekuerzt"] is False
+om = T.osticket_meta("support")
+assert [s["name"] for s in om["status"]] == ["Open", "Resolved", "Closed"] and om["agenten"][1]["id"] == 5 and om["ich"] == 2
+assert T.osticket_attachment("support", "100101", 77)["text"].strip() == "Bild folgt."
+# Antwort: erst Vorschau, nichts gesendet
+pr = T.osticket_reply("support", "100101", "Hallo Frau Kurz,\n\nwir tauschen den Beamer am Freitag.", status="geschlossen",
+                      cloud_service="nc", cloud_paths=["Dokumente/Vertrag 2026.txt"])
+assert "ANTWORT AUF TICKET #100101" in pr["preview"] and "An: s.kurz@example.org" in pr["preview"] and "Kopie: hausmeister@example.org" in pr["preview"]
+assert "Status danach: Resolved" in pr["preview"] and "Anhänge: Vertrag 2026.txt" in pr["preview"] and "tauschen den Beamer" in pr["preview"]
+assert not fake_ost.MAILS and len(OT["100101"]["thread"]) == 2 and OT["100101"]["status_id"] == 1
+rr = T.action_confirm(pr["action_id"])
+assert rr["status"] == "gesendet" and rr["ticket_status"] == "Resolved" and rr["rueckgaengig_moeglich"] is False
+assert fake_ost.MAILS[-1]["to"] == ["s.kurz@example.org", "hausmeister@example.org"] and fake_ost.MAILS[-1]["signature"] == "mine"
+last = OT["100101"]["thread"][-1]
+assert last["type"] == "response" and last["attachments"][0]["name"] == "Vertrag 2026.txt" and OT["100101"]["status_id"] == 2
+try:
+    T.action_confirm(pr["action_id"]); raise SystemExit("Antwort ließ sich zweimal senden")
+except tools.ToolError:
+    pass
+assert len(fake_ost.MAILS) == 1
+# Status, Zuweisung, Notiz: sofort, mit Rückgängig
+st = T.osticket_set_status("support", "100101", status="offen", comment="Nutzerin meldet sich erneut")
+assert OT["100101"]["status_id"] == 1 and st["ticket_status"] == "Open" and OT["100101"]["thread"][-1]["text"] == "Nutzerin meldet sich erneut"
+T.action_undo(st["log_id"]); assert OT["100101"]["status_id"] == 2
+st = T.osticket_set_status("support", "100101", status_id=3); assert OT["100101"]["status_id"] == 3
+asg = T.osticket_assign("support", "100102", me=True)
+assert OT["100102"]["assignee_id"] == 2 and asg["zugewiesen"] == "Mia Beispiel"
+T.action_undo(asg["log_id"]); assert OT["100102"]["assignee_id"] == 0
+asg = T.osticket_assign("support", "100102", agent_id=5); assert OT["100102"]["assignee_id"] == 5
+T.osticket_assign("support", "100102", unassign=True); assert OT["100102"]["assignee_id"] == 0
+nt = T.osticket_note("support", "100102", "Passwort per Telefon mitgeteilt.", title="Erledigt", status="Resolved")
+assert OT["100102"]["thread"][-1]["type"] == "note" and OT["100102"]["status_id"] == 2 and nt["ticket_status"] == "Resolved" and len(fake_ost.MAILS) == 1
+ct = T.osticket_create_ticket("support", "neu@example.org", "Nora Neu", "Tablet lädt nicht", "Seit gestern.")
+assert ct["ticket"] == "100200" and fake_ost.CREATED[-1]["autorespond"] is False and fake_ost.CREATED[-1]["email"] == "neu@example.org"
+assert T.osticket_ticket("support", "100200")["verlauf"][0]["text"] == "Seit gestern."
+for bad in (lambda: T.osticket_reply("supportlesen", "100101", "x"), lambda: T.osticket_note("supportlesen", "100101", "x"),
+            lambda: T.osticket_set_status("supportlesen", "100101", status="offen"), lambda: T.osticket_ticket("support", "999"),
+            lambda: T.osticket_set_status("support", "100101", status="gelöscht"), lambda: T.osticket_assign("support", "100101"),
+            lambda: T.osticket_assign("support", "100101", agent_id=99), lambda: T.osticket_reply("support", "100101", "  "),
+            lambda: T.osticket_overview("cloud"), lambda: T.wiki_books("support")):
+    try:
+        bad(); raise SystemExit("osTicket-Schutz greift nicht")
+    except tools.ToolError:
+        pass
+try:
+    T.osticket_overview("supportfalsch"); raise SystemExit("falscher Key nicht erkannt")
+except tools.ToolError as e:
+    assert "IP-Adresse des Hubs" in str(e), e
+fake_ost.WRITE[0] = False
+try:
+    T.osticket_note("support", "100101", "x"); raise SystemExit("Schreibsperre des Plugins nicht gemeldet")
+except tools.ToolError as e:
+    assert "abgeschaltet" in str(e), e
+fake_ost.WRITE[0] = True
+# Senderecht entzogen: eine schon vorbereitete Antwort geht nicht mehr raus
+pr = T.osticket_reply("support", "100102", "Noch eine Frage?")
+db.x("UPDATE services SET p_send=0 WHERE name='support'")
+try:
+    T.action_confirm(pr["action_id"]); raise SystemExit("Antwort ohne Senderecht")
+except tools.ToolError:
+    pass
+assert len(fake_ost.MAILS) == 1
+db.x("UPDATE services SET p_send=1 WHERE name='support'")
+from hub import web
+assert web.run_test("osticket", {"base_url": "http://127.0.0.1:8768/helpdesk"}, "ostkey").startswith("Verbindung ok: osTicket v1.17.7, Agent Mia Beispiel")
+cfgo, _ = web.read_service_form({"base_url": "https://support.example.de/scp/", "p_read": "1"}, "osticket")
+assert cfgo["base_url"] == "https://support.example.de" and cfgo["username"] == "api-key"
+tl = next(d for d in T.list_services()["dienste"] if d["service"] == "support")
+assert tl["art"] == "tickets" and "send" in tl["rechte"]
+
+# ---------- BookStack-Wiki gegen Test-Server ----------
+import fake_wiki
+fake_wiki.start(8769)
+db.x("INSERT INTO services(user_id,name,label,kind,config,secret,p_read,p_organize,p_draft,p_send,created) VALUES(1,?,?,?,?,?,1,1,0,0,?)",
+     ("ghbwiki", "GHB Wiki", "bookstack", json.dumps({"username": "tid", "base_url": "http://127.0.0.1:8769"}), crypto.enc("tsecret"), time.time()))
+assert T.wiki_books("ghbwiki")["buecher"][0]["titel"] == "GHB A-Z"
+toc = T.wiki_book("ghbwiki", 7)["inhalt"]
+assert toc[0]["art"] == "kapitel" and toc[0]["seiten"][0]["titel"] == "Vertretungsplan", toc
+hit = T.wiki_search("ghbwiki", "lehrerzimmer")["treffer"]
+assert hit[0]["titel"] == "Vertretungsplan" and "Treffer zu lehrerzimmer" in hit[0]["auszug"], hit
+pg = T.wiki_page("ghbwiki", 1)
+assert pg["editor"] == "visuell" and "Vertretungsplan hängt im Lehrerzimmer" in pg["text"], pg
+np_ = T.wiki_create_page("ghbwiki", "WLAN", "# WLAN\n\nDas Netz heißt **GHB**.", chapter_id=3)
+assert fake_wiki.PAGES[np_["id"]]["chapter_id"] == 3 and np_["url"].endswith("/books/ghb-a-z/page/s%d" % np_["id"])
+up = T.wiki_update_page("ghbwiki", np_["id"], append_markdown="Passwort im Sekretariat.")
+assert fake_wiki.PAGES[np_["id"]]["markdown"].endswith("**GHB**.\n\nPasswort im Sekretariat.") and up["hinweis"] == ""
+T.action_undo(up["log_id"]); assert fake_wiki.PAGES[np_["id"]]["markdown"] == "# WLAN\n\nDas Netz heißt **GHB**."
+uv = T.wiki_update_page("ghbwiki", 1, markdown="Neu geschrieben.")
+assert "Markdown-Seite" in uv["hinweis"] and fake_wiki.PAGES[1]["markdown"] == "Neu geschrieben."
+T.action_undo(uv["log_id"]); assert fake_wiki.PAGES[1]["markdown"] == "" and "Lehrerzimmer" in fake_wiki.PAGES[1]["html"]
+assert T.wiki_create_chapter("ghbwiki", 7, "W")["titel"] == "W"
+wd = T.wiki_delete_page("ghbwiki", np_["id"])
+assert "WLAN" in wd["preview"] and np_["id"] in fake_wiki.PAGES
+T.action_confirm(wd["action_id"]); assert np_["id"] not in fake_wiki.PAGES
+n2 = T.wiki_create_page("ghbwiki", "Kurz", "x", book_id=7); T.action_undo(n2["log_id"]); assert n2["id"] not in fake_wiki.PAGES
+db.x("UPDATE services SET secret=? WHERE name='ghbwiki'", (crypto.enc("falsch"),))
+for bad in (lambda: T.wiki_books("ghbwiki"), lambda: T.wiki_books("cloud"), lambda: T.calendar_list("ghbwiki")):
+    try:
+        bad(); raise SystemExit("Wiki-Schutz greift nicht")
+    except tools.ToolError:
+        pass
+assert [d for d in T.list_services()["dienste"] if d["service"] == "ghbwiki"][0]["art"] == "wiki"
+db.x("DELETE FROM services WHERE name='ghbwiki'")
+print("Kalender, Kontakte, Deck, Dateien, School Planner, NextLedger, osTicket, Wiki, Freigabe, Rückgängig, Rechte: ok")
+
+# ---------- Mail-Werkzeuge gegen Test-IMAP-Server ----------
+import fake_imap
+os.environ["HUB_TEST_PLAINTEXT"] = "1"
+fake_imap.start(8767)
+for n, fl in (("INBOX", ""), ("Entw&APw-rfe", "\\Drafts"), ("Papierkorb", "\\Trash"), ("Rechnungen 2026", ""), ("Gesendet", "\\Sent")):
+    fake_imap.box(n, fl)
+def raw(frm, subj, body):
+    m = mail.EmailMessage(); m["From"] = frm; m["To"] = "mia@example.org"; m["Subject"] = subj
+    m["Message-ID"] = f"<{abs(hash(subj))}@x>"; m["Date"] = "Wed, 18 Nov 2026 10:00:00 +0100"; m.set_content(body)
+    return m.as_bytes(policy=mail.email.policy.SMTP)
+fake_imap.add("INBOX", raw("Jürgen Müller <jm@example.org>", "Rechnung März", "Anbei die Rechnung über 40 €."))
+fake_imap.add("INBOX", raw("news@example.com", "Newsletter", "Angebote"), ["\\Seen"])
+fake_imap.add("INBOX", raw("amt@example.org", "Rechnung Gebühren", "Bitte zahlen."))
+db.x("INSERT INTO services(user_id,name,label,kind,config,secret,p_read,p_organize,p_draft,p_send,created) VALUES(1,?,?,?,?,?,?,?,?,?,?)",
+     ("firma", "Firma", "mail", json.dumps({"username": "mia", "imap_host": "127.0.0.1", "imap_port": 8767, "imap_security": "none",
+      "from_address": "mia@example.org", "from_name": "Mia"}), crypto.enc("pass wort"), 1, 1, 1, 0, time.time()))
+names = [f["name"] for f in T.mail_folders("firma")["ordner"]]
+assert "Entwürfe" in names and "Rechnungen 2026" in names, names
+r = T.mail_search("firma", subject="Rechnung")
+assert r["matches"] == 2 and r["messages"][0]["uid"] == 3 and r["messages"][1]["from"].startswith("Jürgen Müller"), r
+assert T.mail_search("firma", sender="Müller")["matches"] == 1                 # Umlaut als Literal
+assert T.mail_search("firma", subject="Rechnung", text="Gebühren")["matches"] == 1
+assert T.mail_search("firma", unseen=False)["messages"][0]["subject"] == "Newsletter"
+m = T.mail_read("firma", "INBOX", 1)
+assert "40 €" in m["text"] and m["subject"] == "Rechnung März" and m["flags"] == [], m
+r = T.mail_move("firma", "INBOX", [1, 3], "Rechnungen 2026")
+assert r["rueckgaengig_moeglich"] and sorted(fake_imap.BOXES["Rechnungen 2026"]["msgs"]) == [1, 2] and list(fake_imap.BOXES["INBOX"]["msgs"]) == [2]
+T.action_undo(r["log_id"])
+assert sorted(fake_imap.BOXES["INBOX"]["msgs"]) == [2, 4, 5] and not fake_imap.BOXES["Rechnungen 2026"]["msgs"]
+T.mail_flag("firma", "INBOX", [4], seen=True, flagged=True)
+assert fake_imap.BOXES["INBOX"]["msgs"][4][0] == {"\\Seen", "\\Flagged"}
+T.mail_create_folder("firma", "Ablage/Verträge")
+assert "Ablage/Vertr&AOQ-ge" in fake_imap.BOXES
+p = T.mail_delete("firma", "INBOX", [2])
+assert "Newsletter" in p["preview"] and 2 in fake_imap.BOXES["INBOX"]["msgs"]
+res = T.action_confirm(p["action_id"])
+assert res["ziel"] == "Papierkorb" and len(fake_imap.BOXES["Papierkorb"]["msgs"]) == 1 and 2 not in fake_imap.BOXES["INBOX"]["msgs"]
+T.mail_draft("firma", ["jm@example.org"], "Re: Rechnung März", "Danke, ist überwiesen.", reply_folder="INBOX", reply_uid=4, quote_original=True)
+d = list(fake_imap.BOXES["Entw&APw-rfe"]["msgs"].values())[0]
+dm = mail.email.message_from_bytes(d[1], policy=mail.email.policy.default)
+assert dm["In-Reply-To"] and "überwiesen" in dm.get_content() and "> Anbei die Rechnung" in dm.get_content() and "\\Draft" in d[0], dm
+try:
+    T.mail_send("firma", ["x@example.org"], "x", "y"); raise SystemExit("Senden ohne Recht möglich")
+except tools.ToolError as e:
+    assert "send" in str(e)
+# Anhänge: PDF, Bild, Word, unbekannt
+import io, zipfile
+from reportlab.pdfgen import canvas
+buf = io.BytesIO(); cv = canvas.Canvas(buf); cv.drawString(72, 720, "Rechnung Nr. 4711 Betrag 123,45 EUR"); cv.showPage(); cv.save()
+png = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000001e221bc330000000049454e44ae426082")
+zb = io.BytesIO()
+with zipfile.ZipFile(zb, "w") as z:
+    z.writestr("word/document.xml", "<w:document><w:body><w:p><w:r><w:t>Erster Absatz</w:t></w:r></w:p><w:p><w:r><w:t>Zweiter</w:t></w:r></w:p></w:body></w:document>")
+am = mail.EmailMessage(); am["From"] = "buch@example.org"; am["To"] = "mia@example.org"; am["Subject"] = "Mit Anhang"
+am["Message-ID"] = "<att@x>"; am.set_content("Siehe Anhang.")
+am.add_attachment(buf.getvalue(), maintype="application", subtype="pdf", filename="Rechnung 4711.pdf")
+am.add_attachment(png, maintype="image", subtype="png", filename="foto.png")
+am.add_attachment(zb.getvalue(), maintype="application", subtype="vnd.openxmlformats-officedocument.wordprocessingml.document", filename="brief.docx")
+am.add_attachment(b"\x00\x01", maintype="application", subtype="octet-stream", filename="daten.bin")
+auid = fake_imap.add("INBOX", am.as_bytes(policy=mail.email.policy.SMTP))
+info = T.mail_read("firma", "INBOX", auid)
+assert [a["name"] for a in info["attachments"]] == ["Rechnung 4711.pdf", "foto.png", "brief.docx", "daten.bin"] and info["attachments"][1]["index"] == 1
+pdf = T.mail_attachment("firma", "INBOX", auid, 0)
+assert "Rechnung Nr. 4711" in pdf["text"] and "123,45" in pdf["text"], pdf
+img = T.mail_attachment("firma", "INBOX", auid, 1)
+assert isinstance(img, tools.Image) and img.data == png
+assert "Erster Absatz" in T.mail_attachment("firma", "INBOX", auid, 2)["text"]
+assert "nicht öffnen" in T.mail_attachment("firma", "INBOX", auid, 3)["hinweis"]
+import base64 as _b64
+before = set(fake_imap.BOXES["Entw&APw-rfe"]["msgs"])
+dr = T.mail_draft("firma", ["x@example.org"], "WG: Mit Anhang", "Zur Info.", attach_from_folder="INBOX", attach_from_uid=auid,
+                  files=[{"filename": "notiz.txt", "mime_type": "text/plain", "content_base64": _b64.b64encode("Grüße".encode()).decode()}])
+assert dr["anhaenge"] == ["Rechnung 4711.pdf", "foto.png", "brief.docx", "daten.bin", "notiz.txt"], dr
+nu = (set(fake_imap.BOXES["Entw&APw-rfe"]["msgs"]) - before).pop()
+dm2 = mail.email.message_from_bytes(fake_imap.BOXES["Entw&APw-rfe"]["msgs"][nu][1], policy=mail.email.policy.default)
+got = {p.get_filename(): p.get_payload(decode=True) for p in dm2.iter_attachments()}
+assert got["Rechnung 4711.pdf"] == buf.getvalue() and got["notiz.txt"].decode() == "Grüße" and len(got) == 5
+db.x("UPDATE services SET p_send=1, config=json_set(config,'$.smtp_host','127.0.0.1') WHERE name='firma'")
+pv = T.mail_send("firma", ["x@example.org"], "WG", "Text", attach_from_folder="INBOX", attach_from_uid=auid)
+assert "Anhänge: Rechnung 4711.pdf, foto.png" in pv["preview"], pv
+T.action_cancel(pv["action_id"]); db.x("UPDATE services SET p_send=0 WHERE name='firma'")
+# Anhang aus der Nextcloud an einen Entwurf; Mail-Anhang in die Nextcloud legen
+before = set(fake_imap.BOXES["Entw&APw-rfe"]["msgs"])
+dc = T.mail_draft("firma", ["x@example.org"], "Vertrag", "Anbei.", cloud_service="nc", cloud_paths=["Dokumente/Vertrag 2026.txt"])
+assert dc["anhaenge"] == ["Vertrag 2026.txt"], dc
+nu = (set(fake_imap.BOXES["Entw&APw-rfe"]["msgs"]) - before).pop()
+dm3 = mail.email.message_from_bytes(fake_imap.BOXES["Entw&APw-rfe"]["msgs"][nu][1], policy=mail.email.policy.default)
+assert [(p.get_filename(), p.get_payload(decode=True)) for p in dm3.iter_attachments()] == [("Vertrag 2026.txt", b"Vertragstext")]
+db.x("UPDATE services SET p_send=1 WHERE name='firma'")
+pc = T.mail_send("firma", ["x@example.org"], "Vertrag", "Anbei.", cloud_service="nc", cloud_paths=["notiz.txt"])
+assert "Anhänge: notiz.txt" in pc["preview"]; T.action_cancel(pc["action_id"])
+db.x("UPDATE services SET p_send=0 WHERE name='firma'")
+sv = T.files_save_attachment("nc", "Rechnungen/2026", "firma", "INBOX", auid, 0)
+assert sv["pfad"] == "/Rechnungen/2026/Rechnung 4711.pdf" and fake_deck.FILES["/Rechnungen/2026/Rechnung 4711.pdf"] == buf.getvalue()
+assert "Rechnung Nr. 4711" in T.files_read("nc", "Rechnungen/2026/Rechnung 4711.pdf")["text"]
+T.action_undo(sv["log_id"]); assert "/Rechnungen/2026/Rechnung 4711.pdf" not in fake_deck.FILES
+db.x("DELETE FROM services WHERE name='nc'")
+del fake_imap.BOXES["INBOX"]["msgs"][auid]
+st = T.mail_senders("firma", "INBOX")
+assert st["gezaehlt"] == 2 and {x["adresse"] for x in st["top"]} == {"jm@example.org", "amt@example.org"}, st
+assert T.mail_search("firma", subject="Rechnung", uids_only=True)["uids"] == [5, 4]
+assert T.list_services()["hub_version"] == "3.0"
+db.x("INSERT INTO pending(id,user_id,ts,kind,service,params,preview,web) VALUES('alt',1,?,?,?,?,?,0)", (time.time() - 4000, "mail_delete", "firma", crypto.enc("{}"), "alt"))
+assert "alt" not in [p["action_id"] for p in T.pending_list()["offen"]]
+db.x("UPDATE services SET p_send=1, config=json_set(config,'$.smtp_host','127.0.0.1') WHERE name='firma'")
+for i in range(10):
+    db.audit("mail_send", "firma", "[chat] test")
+pp = T.mail_send("firma", ["x@example.org"], "x", "y")
+try:
+    T.action_confirm(pp["action_id"]); raise SystemExit("Sendegrenze greift nicht")
+except tools.ToolError as e:
+    assert "Sendegrenze" in str(e), e
+db.x("DELETE FROM audit WHERE tool='mail_send'"); db.x("UPDATE services SET p_send=0 WHERE name='firma'")
+big = T.mail_move("firma", "INBOX", list(range(1, 80)), "Rechnungen 2026")
+assert big["status"] == "wartet_auf_freigabe"
+print("Mail: Ordner, Suche, Lesen, Verschieben, Rückgängig, Markieren, Papierkorb, Entwurf: ok")
+
+# ---------- Web + OAuth + MCP über HTTP ----------
+db.set_user_field(1, pw_hash=crypto.hash_pw("ein-langes-passwort"))
+db.conn().close()
+proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "hub.app:app", "--port", "8765", "--log-level", "warning"], cwd=ROOT)
+B = "http://localhost:8765"
+try:
+    for _ in range(50):
+        try:
+            if requests.get(B + "/healthz", timeout=1).ok: break
+        except Exception:
+            time.sleep(0.2)
+    s = requests.Session()
+    csrf = lambda html: re.search(r'name="csrf" value="([^"]+)"', html)[1]
+    r = s.get(B + "/"); assert "/login" in r.url
+    assert "default-src 'none'" in r.headers["content-security-policy"]
+    assert s.post(B + "/login", data={"csrf": "falsch", "username": "mia", "password": "x"}).status_code == 400
+    assert s.post(B + "/login", data={"csrf": csrf(r.text), "username": "mia", "password": "falsch"}).status_code == 401
+    r = s.post(B + "/login", data={"csrf": csrf(s.get(B + "/login").text), "username": "Mia", "password": "ein-langes-passwort"})
+    assert r.url.endswith("/totp"), r.url
+    sec = re.search(r"<code>([A-Z2-7]+)</code>", r.text)[1]
+    r = s.post(B + "/totp", data={"csrf": csrf(r.text), "code": crypto.totp_code(sec, int(time.time()) // 30)})
+    assert "Zugriff durch Claude" in r.text and "Cloud" in r.text, r.text[:300]
+    assert requests.get(B + "/log", allow_redirects=False).status_code == 303
+    assert "Protokoll" in s.get(B + "/log").text and "Nextcloud" in s.get(B + "/services/new?kind=dav&preset=nextcloud").text
+    wf = s.get(B + "/services/new?kind=bookstack")
+    assert "Token-Secret" in wf.text and "IMAP" not in wf.text and "Entwürfe anlegen" not in wf.text and wf.text.count('name="username"') == 1
+    wr = s.post(B + "/services/new?kind=bookstack", data={"csrf": csrf(wf.text), "label": "Wiki", "base_url": "http://unsicher.example", "username": "a", "password": "b", "p_read": "1"})
+    assert wr.status_code == 400 and "https://" in wr.text
+    r = s.get(B + "/services/new?kind=mail")
+    assert r.text.count('name="username"') == 1 and r.text.count('name="password"') == 1 and "Token-ID" not in r.text
+    r = s.post(B + "/services/new?kind=mail", data={"csrf": csrf(r.text), "label": "Test", "imap_host": "127.0.0.1", "imap_port": "1", "username": "a", "password": "b", "p_read": "1"})
+    assert r.status_code == 400 and "nicht erreichbar" in r.text
+
+    # ohne Token: 401 mit Verweis auf die Metadaten
+    r = requests.post(B + "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert r.status_code == 401 and "resource_metadata" in r.headers["www-authenticate"], (r.status_code, r.headers)
+    meta = requests.get(B + "/.well-known/oauth-authorization-server").json()
+    assert requests.get(B + "/.well-known/oauth-protected-resource/mcp").json()["authorization_servers"]
+    bad = requests.post(meta["registration_endpoint"], json={"redirect_uris": ["https://evil.example/cb"], "client_name": "X"})
+    assert bad.status_code == 400, bad.text
+    reg = requests.post(meta["registration_endpoint"], json={"redirect_uris": ["http://localhost:9999/cb"], "client_name": "Claude-Test",
+                        "token_endpoint_auth_method": "none", "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"]})
+    assert reg.status_code == 201, reg.text
+    cid = reg.json()["client_id"]
+    ver = base64.urlsafe_b64encode(os.urandom(40)).decode().rstrip("=")
+    chal = base64.urlsafe_b64encode(hashlib.sha256(ver.encode()).digest()).decode().rstrip("=")
+    def authorize():
+        q = {"response_type": "code", "client_id": cid, "redirect_uri": "http://localhost:9999/cb", "code_challenge": chal,
+             "code_challenge_method": "S256", "state": "st1", "scope": "hub", "resource": B + "/mcp"}
+        anon = requests.get(meta["authorization_endpoint"], params=q)
+        assert "/login" in anon.url, anon.url          # ohne Login keine Zustimmung
+        r = s.get(meta["authorization_endpoint"], params=q)
+        assert "Claude-Test" in r.text and "/consent" in r.url, r.url
+        r = s.post(r.url, data={"csrf": csrf(r.text), "action": "approve"}, allow_redirects=False)
+        cb = parse_qs(urlparse(r.headers["location"]).query)
+        assert cb["state"] == ["st1"] and r.headers["location"].startswith("http://localhost:9999/cb"), r.headers
+        return {"grant_type": "authorization_code", "code": cb["code"][0], "redirect_uri": "http://localhost:9999/cb", "client_id": cid}
+    assert requests.post(meta["token_endpoint"], data=dict(authorize(), code_verifier="falsch" * 10)).status_code == 400
+    tokreq = authorize()
+    tok = requests.post(meta["token_endpoint"], data=dict(tokreq, code_verifier=ver))
+    assert tok.status_code == 200, tok.text
+    tok = tok.json()
+    assert requests.post(meta["token_endpoint"], data=dict(tokreq, code_verifier=ver)).status_code == 400  # Code nur einmal
+
+    def rpc(method, params=None, token=None, rid=1):
+        h = {"Authorization": "Bearer " + (token or tok["access_token"]), "Accept": "application/json, text/event-stream",
+             "MCP-Protocol-Version": "2025-06-18"}
+        return requests.post(B + "/mcp", json={"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}}, headers=h)
+    r = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})
+    assert r.status_code == 200 and r.json()["result"]["serverInfo"]["name"] == "mcp-hub", r.text
+    assert "Daten Dritter" in r.json()["result"]["instructions"]
+    names = [t["name"] for t in rpc("tools/list").json()["result"]["tools"]]
+    assert len(names) == 91 and "mail_send" in names, names
+    r = rpc("tools/call", {"name": "list_services", "arguments": {}}).json()["result"]
+    assert not r.get("isError") and "cloud" in r["content"][0]["text"], r
+    r = rpc("tools/call", {"name": "calendar_events", "arguments": {"service": "cloud", "start": "2026-11-01", "end": "2027-01-01"}}).json()["result"]
+    assert "Urlaub" in r["content"][0]["text"], r
+    r = rpc("tools/call", {"name": "mail_folders", "arguments": {"service": "cloud"}}).json()["result"]
+    assert r["isError"] and "kein Mailkonto" in r["content"][0]["text"], r
+    assert rpc("ping", token="falsches-token").status_code == 401
+    sch = [t for t in rpc("tools/list").json()["result"]["tools"] if t["name"] == "mail_send"][0]["inputSchema"]["properties"]
+    assert "files" in sch and "attach_from_uid" in sch, sch
+
+    new = requests.post(meta["token_endpoint"], data={"grant_type": "refresh_token", "refresh_token": tok["refresh_token"], "client_id": cid})
+    assert new.status_code == 200, new.text
+    assert rpc("ping").status_code == 401                      # altes Zugriffstoken ist nach dem Wechsel ungültig
+    assert requests.post(meta["token_endpoint"], data={"grant_type": "refresh_token", "refresh_token": tok["refresh_token"], "client_id": cid}).status_code == 400
+    tok = new.json()
+    assert rpc("ping").status_code == 200
+
+    home = s.get(B + "/")
+    assert "Claude-Test" in home.text
+    r = s.post(B + "/settings", data={"csrf": csrf(home.text), "action": "lock"})
+    assert "Gesperrt" in r.text and rpc("ping").status_code == 401
+    assert requests.post(meta["token_endpoint"], data={"grant_type": "refresh_token", "refresh_token": tok["refresh_token"], "client_id": cid}).status_code == 400
+    print("Web-Login, TOTP, OAuth, MCP, Token-Wechsel, Notschalter: ok")
+finally:
+    proc.terminate()

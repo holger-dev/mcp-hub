@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% block title %}{{ 'Zugang neu einrichten' if reset else 'Konto einrichten' }}{% endblock %}{% block body %}
+<section class="card narrow"><h1>{{ 'Zugang neu einrichten' if reset else 'Konto einrichten' }}</h1>
+<p>Benutzername: <strong>{{ username }}</strong></p>
+<p class="meta">{% if reset %}Du vergibst ein neues Passwort. Danach richtest du beim Anmelden die Zwei-Faktor-Anmeldung neu ein. Deine Dienste bleiben erhalten.{% else %}Vergib ein Passwort. Danach meldest du dich an und richtest die Zwei-Faktor-Anmeldung ein.{% endif %} Der Link gilt nur einmal.</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Passwort (mindestens 12 Zeichen)<input type="password" name="password" autocomplete="new-password" minlength="12" required autofocus></label>
+<label>Passwort wiederholen<input type="password" name="password2" autocomplete="new-password" minlength="12" required></label>
+<button>Speichern</button></form></section>{% endblock %}

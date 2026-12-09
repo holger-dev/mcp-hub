@@ -1,0 +1,12 @@
+# Mit diesen Versionen getestet. mcp ist fest angeheftet, weil die Claude-Anbindung daran hängt.
+mcp==2.3.0
+uvicorn~=0.54.0
+starlette~=1.7.0
+jinja2~=3.1.6
+itsdangerous~=2.2.0
+python-multipart~=0.0.32
+cryptography>=50,<52
+requests~=2.34
+segno>=1.6
+pypdf>=5,<7
+tzdata

@@ -1,0 +1,39 @@
+{% extends "base.html" %}{% block body %}
+<section class="card {{ 'ok' if enabled else 'locked' }}"><h2>Zugriff durch Claude</h2>
+{% if enabled %}<p><strong>Erlaubt.</strong> Connector-Adresse für Claude: <code>{{ base }}/mcp</code></p>
+<form method="post" action="/settings"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="lock">
+<button class="danger">Notschalter: Zugriff sofort sperren</button></form>
+{% else %}<p><strong>Gesperrt.</strong> Claude kommt an keinen Dienst heran.</p>
+<form method="post" action="/settings"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="unlock">
+<button>Zugriff wieder erlauben</button></form>{% endif %}
+<h3>Freigabe von Senden und Löschen</h3>
+<form method="post" action="/settings" class="row"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="confirm_web">
+<label class="inline"><input type="radio" name="value" value="0" {{ 'checked' if not confirm_web }}> im Chat (Claude zeigt die Vorschau, du stimmst dort zu)</label>
+<label class="inline"><input type="radio" name="value" value="1" {{ 'checked' if confirm_web }}> nur hier in der Weboberfläche (strenger)</label>
+<button class="small">Speichern</button></form>
+{% if grants %}<h3>Verbundene Claude-Sitzungen</h3><table>
+{% for g in grants %}<tr><td>{{ g.client }}</td><td>seit {{ g.first|ts }}</td><td>zuletzt erneuert {{ g.last|ts }}</td><td>
+<form method="post" action="/settings"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="revoke"><input type="hidden" name="grant_id" value="{{ g.grant_id }}"><button class="small">Trennen</button></form></td></tr>{% endfor %}</table>{% endif %}
+</section>
+
+{% if pending %}<section class="card"><h2>Wartet auf deine Freigabe</h2>
+{% for p in pending %}<div class="pending"><p class="meta">{{ p.ts|ts }} · {{ p.service }} · {{ p.kind }}</p><pre>{{ p.preview }}</pre>
+<form method="post" action="/pending/{{ p.id }}" class="row"><input type="hidden" name="csrf" value="{{ csrf }}">
+<button name="action" value="approve">Ausführen</button><button name="action" value="reject" class="secondary">Ablehnen</button></form></div>{% endfor %}
+</section>{% endif %}
+
+<section class="card"><h2>Dienste</h2>
+{% if services %}<table><tr><th>Dienst</th><th>Kurzname</th><th>Art</th><th>Rechte</th><th></th></tr>
+{% for s in services %}<tr><td>{{ s.label }}</td><td><code>{{ s.name }}</code></td>
+<td>{% if s.kind == 'mail' %}Mail{% elif s.kind == 'bookstack' %}Wiki{% elif s.kind == 'osticket' %}Tickets{% elif s.kind == 'kuma' %}Lebenszeichen ({{ (s.cfg.names or [])|join(', ') }}){% else %}{{ 'Kalender' if s.cfg.caldav_url }}{{ ' + ' if s.cfg.caldav_url and s.cfg.carddav_url }}{{ 'Kontakte' if s.cfg.carddav_url }}{{ ' + Deck' if s.cfg.base_url and (s.cfg.deck is not defined or s.cfg.deck) }}{{ ' + Dateien' if s.cfg.base_url and s.cfg.files }}{{ ' + School Planner' if s.cfg.base_url and s.cfg.planner }}{{ ' + NextLedger' if s.cfg.base_url and s.cfg.ledger }}{% endif %}</td>
+<td>{% for p, label in [('read','lesen'),('organize','organisieren'),('draft','Entwürfe'),('send','senden')] %}{% if s.perms[p] %}<span class="tag {{ 'warn' if p == 'send' }}">{{ label }}</span>{% endif %}{% endfor %}</td>
+<td><a href="/services/{{ s.id }}">Bearbeiten</a></td></tr>{% endfor %}</table>
+{% else %}<p>Noch kein Dienst angebunden.</p>{% endif %}
+<p class="row"><a class="button" href="/services/new?kind=mail">Mailkonto hinzufügen</a>
+<a class="button" href="/services/new?kind=dav&preset=nextcloud">Nextcloud</a>
+<a class="button" href="/services/new?kind=dav&preset=icloud">Apple iCloud</a>
+<a class="button" href="/services/new?kind=bookstack">BookStack-Wiki</a>
+<a class="button" href="/services/new?kind=osticket">osTicket</a>
+<a class="button" href="/services/new?kind=kuma">Kuma-Lebenszeichen</a>
+<a class="button secondary" href="/services/new?kind=dav&preset=custom">Anderer Kalender-/Kontaktserver</a></p>
+</section>{% endblock %}

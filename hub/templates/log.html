@@ -1,0 +1,6 @@
+{% extends "base.html" %}{% block title %}Protokoll{% endblock %}{% block body %}
+<section class="card"><h1>Protokoll</h1><p class="meta">Die letzten 300 Einträge. Aufbewahrung 90 Tage.</p>
+<table><tr><th>Zeit</th><th>Aktion</th><th>Dienst</th><th>Was</th><th></th></tr>
+{% for r in rows %}<tr class="{{ '' if r.ok else 'fail' }}"><td class="nowrap">{{ r.ts|ts }}</td><td>{{ r.tool }}</td><td>{{ r.service }}</td><td>{{ r.summary }}</td>
+<td>{% if r.can_undo and not r.undone %}<form method="post" action="/undo/{{ r.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="small secondary">Rückgängig</button></form>{% elif r.undone %}<span class="meta">zurückgenommen</span>{% endif %}</td></tr>{% endfor %}
+</table></section>{% endblock %}

@@ -1,0 +1,21 @@
+stages: [test, build]
+
+tests:
+  stage: test
+  image: python:3.13-slim
+  script:
+    - pip install --quiet -r requirements.txt reportlab
+    - python tests/test_kuma.py
+    - python tests/test_accounts.py
+    - python tests/test_all.py
+
+installer:
+  stage: build
+  image: debian:13
+  script:
+    - ./build-installer.sh
+    - bash -n dist/install.sh
+  artifacts:
+    name: "mcp-hub-install-$CI_COMMIT_REF_NAME"
+    paths: [dist/install.sh]
+    expire_in: 1 year

@@ -1,0 +1,7 @@
+# Proxmox: TLS macht der zentrale Caddy (CT 102), eigener Caddy aus
+services:
+  hub:
+    ports:
+      - "8000:8000"
+  caddy:
+    profiles: ["aus"]

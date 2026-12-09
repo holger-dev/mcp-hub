@@ -1,0 +1,24 @@
+{% extends "base.html" %}{% block title %}Konten{% endblock %}{% block body %}
+{% if link %}<section class="card ok"><h2>{{ link[0] }}</h2>
+<p>Diesen Link jetzt kopieren und persönlich weitergeben. Er wird nur dieses eine Mal angezeigt, gilt drei Tage und lässt sich einmal benutzen.</p>
+<pre>{{ link[1] }}</pre></section>{% endif %}
+<section class="card"><h2>Konten</h2>
+<p class="meta">Jedes Konto hat eigene Dienste, ein eigenes Protokoll und eigene Claude-Verbindungen. Als Admin verwaltest du die Konten, siehst aber nichts von deren Inhalten.</p>
+<table><tr><th>Benutzername</th><th>Rolle</th><th>Status</th><th>Zwei-Faktor</th><th>Dienste</th><th>Claude</th><th>Letzte Anmeldung</th></tr>
+{% for u in rows %}<tr><td><strong>{{ u.username }}</strong>{{ ' (du)' if u.id == me.id }}</td><td>{{ 'Admin' if u.is_admin else 'Konto' }}</td>
+<td>{% if not u.active %}<span class="tag warn">gesperrt</span>{% elif not u.pw_hash %}<span class="tag warn">ohne Passwort</span>{% else %}aktiv{% endif %}</td>
+<td>{{ 'eingerichtet' if u.totp_secret else 'fehlt' }}</td><td>{{ u.n_services }}</td>
+<td>{{ 'gesperrt' if not u.claude_enabled else (u.n_grants ~ ' verbunden' if u.n_grants else 'nicht verbunden') }}</td><td>{{ u.last_login|ts or 'nie' }}</td></tr>
+{% if u.id != me.id %}<tr><td colspan="7"><form method="post" class="row"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="user_id" value="{{ u.id }}">
+{% if u.active %}<button class="small secondary" name="action" value="deactivate">Sperren</button>{% else %}<button class="small" name="action" value="activate">Freigeben</button>{% endif %}
+<button class="small secondary" name="action" value="reset">Zugang zurücksetzen</button>
+{% if u.is_admin %}<button class="small secondary" name="action" value="demote">Admin-Recht entziehen</button>{% else %}<button class="small secondary" name="action" value="promote">Zum Admin machen</button>{% endif %}
+<input name="confirm" placeholder="Benutzername zum Löschen" autocapitalize="none" autocomplete="off"><button class="small danger" name="action" value="delete">Konto löschen</button>
+</form></td></tr>{% endif %}{% endfor %}</table></section>
+<section class="card"><h2>Konto einladen</h2>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="invite">
+<label>Benutzername für das neue Konto<input name="username" autocapitalize="none" spellcheck="false" required placeholder="z. B. anna"></label>
+<label class="inline"><input type="checkbox" name="is_admin" value="1"> darf selbst Konten verwalten (Admin)</label>
+<button>Einladungslink erzeugen</button></form>
+{% if invites %}<h3>Offene Links</h3><table>{% for i in invites %}<tr><td>{{ i.username }}</td><td>{{ 'Zugang zurücksetzen' if i.kind == 'reset' else 'Einladung' }}</td><td>gültig bis {{ i.expires|ts }}</td></tr>{% endfor %}</table>{% endif %}
+</section>{% endblock %}

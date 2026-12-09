@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block title %}Mein Konto{% endblock %}{% block body %}
+<section class="card narrow"><h1>Mein Konto</h1>
+<p class="meta">Angemeldet als <strong>{{ me.username }}</strong>{{ ' · Admin' if me.is_admin }}. Dienste, Protokoll und Freigaben dieses Kontos sieht kein anderes Konto.</p>
+<h2>Benutzername</h2>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="rename">
+<label>Benutzername<input name="username" value="{{ me.username }}" autocapitalize="none" spellcheck="false" required></label>
+<button class="small">Ändern</button></form>
+<h2>Passwort</h2>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="password">
+<label>Aktuelles Passwort<input type="password" name="current" autocomplete="current-password" required></label>
+<label>Neues Passwort (mindestens 12 Zeichen)<input type="password" name="password" autocomplete="new-password" minlength="12" required></label>
+<label>Neues Passwort wiederholen<input type="password" name="password2" autocomplete="new-password" minlength="12" required></label>
+<button class="small">Passwort ändern</button></form>
+<p class="meta">Authenticator-App verloren? Ein Admin kann dir unter „Konten“ einen Link schicken, mit dem du Passwort und Zwei-Faktor-Anmeldung neu einrichtest.</p>
+</section>{% endblock %}

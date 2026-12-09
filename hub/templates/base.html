@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><title>{% block title %}MCP-Hub{% endblock %}</title>
+<link rel="stylesheet" href="/static/style.css"></head><body>
+<header><a class="brand" href="/">MCP-Hub</a>
+{% if user %}<nav><a href="/">Übersicht</a><a href="/log">Protokoll</a>{% if is_admin %}<a href="/users">Konten</a>{% endif %}<a href="/account">{{ user }}</a>
+<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="link">Abmelden</button></form></nav>{% endif %}
+</header><main>
+{% if flash %}<p class="flash">{{ flash }}</p>{% endif %}
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% block body %}{% endblock %}
+</main><footer>MCP-Hub Version {{ version }}</footer></body></html>
