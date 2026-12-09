@@ -374,7 +374,7 @@ fake_apps.CSRF_BLOCK[0] = False; ncapps._PLAN_CACHE.clear()
 LG = fake_apps.L
 ov = T.ledger_overview("nc")
 assert ov["einnahmen_eur"] == 1190.0 and ov["ausgaben_eur"] == 23.8 and ov["offen_summe_eur"] == 1190.0 and ov["offene_rechnungen"][0]["kunde"] == "Beispiel GmbH", ov
-assert T.ledger_customers("nc", "byte")["kunden"][0]["ansprechperson"] == "Jana Beispiel"
+assert T.ledger_customers("nc", "beisp")["kunden"][0]["ansprechperson"] == "Jana Beispiel"
 assert T.ledger_cases("nc")["vorgaenge"][0]["name"] == "Relaunch"
 dv = T.ledger_document("nc", "invoice", 9)
 assert dv["nummer"] == "RE-2026-001" and dv["positionen"][0]["einzelpreis_eur"] == 1000.0 and dv["steuersatz_prozent"] == 19.0, dv
