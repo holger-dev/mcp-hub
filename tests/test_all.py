@@ -655,7 +655,8 @@ del fake_imap.BOXES["INBOX"]["msgs"][auid]
 st = T.mail_senders("firma", "INBOX")
 assert st["gezaehlt"] == 2 and {x["adresse"] for x in st["top"]} == {"jm@example.org", "amt@example.org"}, st
 assert T.mail_search("firma", subject="Rechnung", uids_only=True)["uids"] == [5, 4]
-assert T.list_services()["hub_version"] == "3.0"
+from hub.config import VERSION as _V
+assert T.list_services()["hub_version"] == _V
 db.x("INSERT INTO pending(id,user_id,ts,kind,service,params,preview,web) VALUES('alt',1,?,?,?,?,?,0)", (time.time() - 4000, "mail_delete", "firma", crypto.enc("{}"), "alt"))
 assert "alt" not in [p["action_id"] for p in T.pending_list()["offen"]]
 db.x("UPDATE services SET p_send=1, config=json_set(config,'$.smtp_host','127.0.0.1') WHERE name='firma'")
