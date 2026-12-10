@@ -29,6 +29,25 @@ als Artefakt.
 3. Tag setzen (`git tag v3.2 && git push --tags`) und das Installer-Artefakt der Pipeline
    an das Release hängen.
 
+## Server aus dem Repo aktualisieren
+
+Einmalig auf dem Server klonen (Lesezugriff genügt, z. B. mit einem Deploy-Token):
+
+```
+git clone https://git.example.de/USER/mcp-hub.git /root/mcp-hub-src
+```
+
+Danach bei jeder neuen Version:
+
+```
+sudo /root/mcp-hub-src/update-server.sh
+```
+
+Das Skript holt den Stand von `main` (nur Vorspulen, keine Zusammenführungen), baut
+`dist/install.sh` und führt ihn aus. `.env` und `data/` in `/opt/mcp-hub` bleiben erhalten.
+Nach einer Version mit neuen Werkzeugen in Claude einen neuen Chat öffnen und die Werkzeuge
+im Connector erlauben.
+
 ## Betrieb hinter einem Reverse-Proxy
 
 Macht ein vorgelagerter Proxy das TLS, `docs/beispiele/proxmox-override.yml` als

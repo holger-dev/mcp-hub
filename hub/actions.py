@@ -267,6 +267,26 @@ def ledger_client(svc) -> ncapps.Ledger:
     return _nc_app(svc, "ledger", ncapps.Ledger, "NextLedger")
 
 
+def cookbook_client(svc) -> ncapps.Cookbook:
+    return _nc_app(svc, "cookbook", ncapps.Cookbook, "Das Kochbuch")
+
+
+def family_client(svc) -> ncapps.Family:
+    return _nc_app(svc, "familytable", ncapps.Family, "Familytable")
+
+
+def _cookbook_delete(svc, p):
+    cookbook_client(svc).call("DELETE", f"/v1/recipes/{int(p['id'])}")
+    return {"status": "gelöscht", "rezept": p.get("name"),
+            "hinweis": "Der Rezeptordner liegt im Papierkorb der Nextcloud, sofern der Papierkorb dort aktiv ist."}, None
+
+
+def _family_delete_proposal(svc, p):
+    fm = family_client(svc)
+    fm.call("DELETE", f"/v1/families/{int(p['family'])}/proposals/{int(p['id'])}")
+    return {"status": "gelöscht", "vorschlag": p.get("title"), "hinweis": "Stimmen für diesen Vorschlag sind weg."}, None
+
+
 def _planner_delete(svc, p):
     pl = planner_client(svc)
     course = None if p.get("item") else pl.lesson(p["lesson"])[0].get("id")
@@ -296,7 +316,8 @@ def _files_delete(svc, p):
             "wiederherstellen."}, None
 
 
-RUN = {"osticket_reply": _osticket_reply, "planner_delete": _planner_delete, "ledger_document": _ledger_document, "files_delete": _files_delete, "wiki_delete": _wiki_delete, "deck_delete": _deck_delete, "mail_send": _send, "mail_delete": _move, "mail_move": _move, "dav_delete": _dav_delete,
+RUN = {"cookbook_delete": _cookbook_delete, "family_delete_proposal": _family_delete_proposal,
+       "osticket_reply": _osticket_reply, "planner_delete": _planner_delete, "ledger_document": _ledger_document, "files_delete": _files_delete, "wiki_delete": _wiki_delete, "deck_delete": _deck_delete, "mail_send": _send, "mail_delete": _move, "mail_move": _move, "dav_delete": _dav_delete,
        "contacts_copy": _contacts_copy}
 
 
@@ -310,8 +331,9 @@ def undo(log_id: int) -> str:
     svc = db.service(u["service"])
     if not svc or not svc.perms["organize"]:
         raise ActionError("Dienst fehlt oder darf nicht organisiert werden.")
-    if u["kind"].startswith(("planner_", "ledger_")):
-        app = planner_client(svc) if u["kind"].startswith("planner_") else ledger_client(svc)
+    if u["kind"].startswith(("planner_", "ledger_", "cookbook_", "family_")):
+        app = {"planner": planner_client, "ledger": ledger_client, "cookbook": cookbook_client,
+               "family": family_client}[u["kind"].split("_")[0]](svc)
         for step in u["steps"]:                       # [{method, path, data}] oder {publish: Kurs}
             if "publish" in step:                     # Kursseite auffrischen: nur wenn es schon eine gibt, Fehler unkritisch
                 app.forget()

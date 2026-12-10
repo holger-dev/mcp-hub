@@ -61,6 +61,12 @@ def handle(h, rawbody):
         body = json.loads(rawbody) if rawbody and rawbody[:1] in b"{[" else {}
     except ValueError:
         body = {}
+    if "/apps/cookbook/api" in path or "/apps/familytable/api" in path:
+        import fake_kitchen
+        if "/apps/cookbook/api" in path:
+            return fake_kitchen.cookbook(h, path.split("/apps/cookbook/api", 1)[1], m, body)
+        return fake_kitchen.familytable(h, path.split("/apps/familytable/api", 1)[1], m,
+                                        {k: v for k, v in q.items()}, body)
     if "/apps/schoolplanner/api" in path:
         return planner(h, path.split("/apps/schoolplanner/api", 1)[1], m, q, body, rawbody)
     return ledger(h, path.split("/apps/nextledger/api", 1)[1], m, q, body, rawbody)

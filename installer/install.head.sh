@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# MCP-Hub Version 3.1: Installation und Aktualisierung in einem Schritt.
+# MCP-Hub Version 3.2: Installation und Aktualisierung in einem Schritt.
 #   Aufruf als root auf einem frischen Debian/Ubuntu-Server:   bash install.sh
 # Erneutes Ausführen aktualisiert die Software; .env und Daten bleiben erhalten.
 set -euo pipefail
 
 DIR="${HUB_INSTALL_DIR:-/opt/mcp-hub}"
 SKIP_SYSTEM="${HUB_SKIP_SYSTEM:-0}"   # 1 = nur entpacken und .env erzeugen (für Tests)
-HUB_VERSION="3.1"
+HUB_VERSION="3.2"
 say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 
 if [ "$SKIP_SYSTEM" != "1" ] && [ "$(id -u)" != "0" ]; then

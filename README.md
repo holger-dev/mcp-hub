@@ -59,6 +59,8 @@ set-password NAME | reset-totp NAME | lock [NAME]`.
 | Nextcloud | Kalender, Kontakte, Deck-Boards und Dateien eines Kontos (ein Eintrag für alles; Dateien einzeln einschaltbar und auf einen Ordner beschränkbar) |
 | School Planner | Nextcloud-App (Häkchen am Nextcloud-Dienst): Kurse und Stunden lesen, Rückblick pro Kurs, Stunden mit Elementen und Lehrerhinweisen anlegen, ändern, verschieben, kopieren, Anhänge, Löschen nur nach Vorschau |
 | NextLedger | Nextcloud-App (Häkchen am Nextcloud-Dienst): Überblick, Kunden, Vorgänge, Rechnungen, Angebote, Buchungen lesen; Kunden, Vorgänge, Buchungen mit Beleg anlegen; Rechnung und Angebot nur nach Vorschau; PDF in die Nextcloud legen |
+| Kochbuch (Cookbook) | Nextcloud-App (Häkchen am Nextcloud-Dienst): Rezepte suchen und lesen, anlegen, aus dem Netz importieren, bereinigen (Zutaten, Schritte, Zeiten, Kategorien, Schlagworte), Kategorien umbenennen; Löschen nur nach Vorschau |
+| Familytable | Nextcloud-App (Häkchen am Nextcloud-Dienst): Wochenplan, Vorschläge und Abstimmungen, Festlegen (auch „Spitzenreiter übernehmen“), Rückblick, Einstellungen, Einkaufsliste mit Abgleich zum Plan |
 | BookStack-Wiki | Suchen, Bücher und Seiten lesen, Seiten und Kapitel anlegen, Seiten ändern (Anmeldung per API-Token) |
 | osTicket | Tickets auflisten, suchen und lesen (mit Verlauf und Anhängen), interne Notizen, Status ändern, zuweisen, Ticket anlegen; Antworten an Nutzer nur nach Vorschau. Braucht das Plugin „Hub API“ aus `osticket-plugin/` in osTicket |
 | Kuma-Lebenszeichen | Werkzeug `heartbeat(name, status, msg)` meldet an Uptime-Kuma-Push-Monitore, ob eine geplante Aufgabe gelaufen ist (`up`) oder gescheitert (`down` mit kurzer Meldung). Im Dienst stehen die Kuma-Adresse und je Zeile `name=token`; die Tokens bleiben verschlüsselt im Hub. Recht „Organisieren“ = Lebenszeichen senden |
@@ -105,8 +107,10 @@ Entwicklung, Tests und Veröffentlichung neuer Versionen: siehe [docs/ENTWICKLUN
 ## Stand der Prüfung
 
 `python tests/test_kuma.py` prüft das Werkzeug `heartbeat` gegen einen Test-Kuma.
+`python tests/test_accounts.py` prüft die Trennung der Konten und den Umstieg von 2.x.
 `python tests/test_all.py` prüft Parser, alle Mail-, Kalender- und Kontaktwerkzeuge gegen
-eingebaute Test-Server sowie Login, OAuth, MCP-Endpunkt, Token-Wechsel und Notschalter.
+eingebaute Test-Server, dazu Deck, Dateien, Wiki, osTicket und die Nextcloud-Apps School Planner,
+NextLedger, Kochbuch und Familytable, sowie Login, OAuth, MCP-Endpunkt, Token-Wechsel und Notschalter.
 Nicht geprüft sind echte Server: IServ, Nextcloud, iCloud und der SMTP-Versand können sich in
 Einzelheiten anders verhalten. Deshalb beim ersten Dienst mit Lesen beginnen.
 

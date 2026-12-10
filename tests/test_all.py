@@ -424,6 +424,156 @@ for bad in (lambda: T.ledger_overview("nc"), lambda: T.planner_courses("nc")):
     except tools.ToolError as e:
         assert "nicht eingeschaltet" in str(e)
 db.x("UPDATE services SET config=json_set(config,'$.ledger',json('true'),'$.planner',json('true')) WHERE name='nc'")
+# ---------- Kochbuch gegen Test-Server ----------
+import fake_kitchen as FK
+db.x("UPDATE services SET config=json_set(config,'$.cookbook',json('true'),'$.familytable',json('true')) WHERE name='nc'")
+lst = T.cookbook_recipes("nc")
+assert [r["name"] for r in lst["rezepte"]] == ["Pfannkuchen", "Spaghetti Bolognese"] and lst["gesamt"] == 2, lst
+assert lst["rezepte"][1]["schlagworte"] == ["nudeln", "Klassiker", "kinder"]
+assert [r["name"] for r in T.cookbook_recipes("nc", query="bolo")["rezepte"]] == ["Spaghetti Bolognese"]
+assert [r["name"] for r in T.cookbook_recipes("nc", category="suess")["rezepte"]] == ["Pfannkuchen"]
+full = T.cookbook_recipes("nc", details=True)["rezepte"]
+assert full[1]["zubereitung"] == ["Hack anbraten", "Tomaten dazu, köcheln"] and full[1]["vorbereitung_min"] == 15 and full[1]["kochen_min"] == 60
+rv = T.cookbook_recipe("nc", "85")
+assert rv["zutaten"][0] == "500g Spaghetti" and rv["bild"] is True and rv["link"].endswith("/index.php/apps/cookbook/#/recipe/85"), rv
+cats = T.cookbook_categories("nc")
+assert {"name": "Pasta", "rezepte": 1} in cats["kategorien"] and not any(c["name"] == "*" for c in cats["kategorien"])
+up = T.cookbook_update_recipe("nc", "85", ingredients=["500 g Spaghetti", "400 g Rinderhack", "1 Dose Tomaten (400 g)"],
+                              keywords=["Nudeln", "Klassiker", "Kinder"], total_minutes=75, category="Pasta")
+assert up["geaendert"] == ["Zutaten", "Gesamtzeit", "Schlagworte"], up                    # Kategorie war schon so
+r85 = FK.RECIPES["85"]
+assert r85["recipeIngredient"][1] == "400 g Rinderhack" and r85["totalTime"] == "PT1H15M" and r85["keywords"] == "Nudeln,Klassiker,Kinder"
+assert r85["image"] == "https://example.org/bolo.jpg" and r85["recipeInstructions"][0] == {"@type": "HowToStep", "text": "Hack anbraten"}
+assert T.cookbook_update_recipe("nc", "85", category="Pasta")["status"] == "unverändert"
+T.action_undo(up["log_id"]); assert FK.RECIPES["85"]["recipeIngredient"][1] == "400 g Hackfleisch" and FK.RECIPES["85"]["totalTime"] is None
+assert T.cookbook_update_recipe("nc", "86", cook_minutes=0)["geaendert"] == ["Kochzeit"] and FK.RECIPES["86"]["cookTime"] is None
+cr = T.cookbook_create_recipe("nc", "Ofengemüse", ["2 Paprika", "500 g Kartoffeln"], ["Schneiden", "Backen"], servings=3,
+                              cook_minutes=40, category="Gemüse", keywords="vegetarisch, schnell")
+newr = FK.RECIPES[cr["id"]]
+assert newr["recipeYield"] == 3 and newr["cookTime"] == "PT0H40M" and newr["keywords"] == "vegetarisch,schnell" and newr["image"] == ""
+try:
+    T.cookbook_create_recipe("nc", "Ofengemüse", ["x"], ["y"]); raise SystemExit("Doppeltes Rezept angelegt")
+except tools.ToolError as e:
+    assert "already exists" in str(e), e
+T.action_undo(cr["log_id"]); assert cr["id"] not in FK.RECIPES
+imp = T.cookbook_import_recipe("nc", "https://example.org/linsen")
+assert imp["name"] == "Linsensuppe" and imp["status"] == "importiert"
+rn = T.cookbook_rename_category("nc", "suess", "Süßes")
+assert FK.RECIPES["86"]["recipeCategory"] == "Süßes" and rn["status"] == "umbenannt"
+T.action_undo(rn["log_id"]); assert FK.RECIPES["86"]["recipeCategory"] == "suess"
+mg = T.cookbook_rename_category("nc", "suess", "Pasta"); assert mg["status"] == "zusammengelegt" and "log_id" not in mg   # kein Rückgängig
+FK.RECIPES["86"]["recipeCategory"] = "suess"
+dl = T.cookbook_delete_recipe("nc", imp["id"])
+assert "Linsensuppe" in dl["preview"] and imp["id"] in FK.RECIPES
+T.action_confirm(dl["action_id"]); assert imp["id"] not in FK.RECIPES
+for bad in (lambda: T.cookbook_recipe("nc", "4711"), lambda: T.cookbook_import_recipe("nc", "linsen.de"),
+            lambda: T.cookbook_update_recipe("nurlesen", "85", name="x"), lambda: T.cookbook_rename_category("nc", "Gibtsnicht", "x"),
+            lambda: T.cookbook_update_recipe("nc", "85", name=" "), lambda: T.cookbook_recipes("cloud")):
+    try:
+        bad(); raise SystemExit("Kochbuch-Schutz greift nicht")
+    except tools.ToolError:
+        pass
+
+# ---------- Familytable gegen Test-Server ----------
+import datetime as _dt
+mon = _dt.date.today() + _dt.timedelta(days=7 - _dt.date.today().weekday())       # nächster Montag
+d1, d2, d3 = mon.isoformat(), (mon + _dt.timedelta(days=1)).isoformat(), (mon + _dt.timedelta(days=2)).isoformat()
+ov = T.family_overview("nc")["familien"][0]
+assert ov["name"] == "Familie Muster" and ov["ich_bin_elternteil"] and ov["kochbuch_von"] == "Anna"
+assert ov["mahlzeiten"] == ["Mittagessen (0)", "Abendessen (1)"] and ov["abstimmung_bis"] == "Freitag 18:00 der Vorwoche" and ov["einkaufstag"] == "Samstag 10:00"
+assert {"name": "Lena", "uid": "lena", "rolle": "Kind"} in ov["mitglieder"]
+assert [r["name"] for r in T.family_recipes("nc", "spag")["rezepte"]] == ["Spaghetti Bolognese"]
+assert T.family_recipes("nc", "pfann", details=True)["rezepte"][0]["zutaten"] == ["1 l Milch", "3 Eier"]
+pp = T.family_propose("nc", [{"date": d1, "meal": "Abendessen", "title": "Pizza"}, {"date": d1, "meal": 1, "recipe_id": "85"},
+                             {"date": d2, "meal": "abendessen", "recipe_id": "86"}])
+assert [p["titel"] for p in pp["vorschlaege"]] == ["Pizza", "Spaghetti Bolognese", "Pfannkuchen"] and len(FK.PROPOSALS) == 3
+pizza = pp["vorschlaege"][0]["id"]
+FK.PROPOSALS[pizza]["voters"].discard("alex")                                     # Alex hatte (noch) nicht für Pizza gestimmt
+again = T.family_propose("nc", [{"date": d1, "meal": "Abendessen", "title": "pizza"}])
+assert again["vorschlaege"][0]["war_schon_da"] and "alex" in FK.PROPOSALS[pizza]["voters"] and len(FK.PROPOSALS) == 3
+T.action_undo(again["log_id"]); assert pizza in FK.PROPOSALS and "alex" not in FK.PROPOSALS[pizza]["voters"]   # nur die Stimme zurück
+vt = T.family_vote("nc", pizza, member="Fuchs")
+assert "lena" in FK.PROPOSALS[pizza]["voters"] and vt["stimmen"] == 1
+T.action_undo(vt["log_id"]); assert "lena" not in FK.PROPOSALS[pizza]["voters"]
+T.family_vote("nc", pizza); T.family_vote("nc", pizza, member="anna")
+pl = T.family_plan("nc", week=d1)
+abend = pl["tage"][0]["mahlzeiten"][1]
+assert abend["mahlzeit"] == "Abendessen (1)" and abend["vorschlaege"][0]["titel"] == "Pizza" and abend["vorschlaege"][0]["spitzenreiter"]
+assert sorted(abend["vorschlaege"][0]["von"]) == ["Alex", "Anna"] and pl["woche"] == T.family_plan("nc", week=pl["woche"])["woche"]
+assert len(T.family_plan("nc", week=d1, only_open=True)["tage"]) == 7
+dc = T.family_decide("nc", d1, "Abendessen", recipe_id="85")
+assert FK.DECISIONS[(d1, 1)]["title"] == "Spaghetti Bolognese" and "family_shopping_sync" in dc["hinweis"]
+dc2 = T.family_decide("nc", d1, "Abendessen", proposal_id=pizza)
+assert FK.DECISIONS[(d1, 1)]["title"] == "Pizza" and dc2["ersetzt"] == "Spaghetti Bolognese"
+T.action_undo(dc2["log_id"]); assert FK.DECISIONS[(d1, 1)]["title"] == "Spaghetti Bolognese"
+T.action_undo(dc["log_id"]); assert (d1, 1) not in FK.DECISIONS
+cl = T.family_decide("nc", d1, "Abendessen", title="Reste")
+un = T.family_decide("nc", d1, 1, clear=True); assert (d1, 1) not in FK.DECISIONS
+T.action_undo(un["log_id"]); assert FK.DECISIONS[(d1, 1)]["title"] == "Reste"
+FK.DECISIONS.clear()
+ld = T.family_decide_leaders("nc", week=d1)
+assert ld["anzahl"] == 2 and {(x["datum"], x["gericht"]) for x in ld["festlegungen"]} == {(d1, "Pizza"), (d2, "Pfannkuchen")}
+T.action_undo(ld["log_id"]); assert not FK.DECISIONS
+T.family_decide("nc", d2, "Abendessen", recipe_id="86")
+hist = T.family_history("nc", weeks=3)
+assert hist["gerichte"] == [] or all(g["datum"] < d1 for g in hist["gerichte"])                 # Rückblick: nur bisherige Wochen
+st = T.family_settings("nc", vote_weekday="Donnerstag", vote_time="17:30", shopping_weekday="keiner", shopping_deadline=f"{d3}T10:00")
+assert FK.FAM["voteDeadline"] == {"weekday": 4, "time": "17:30"} and FK.FAM["shoppingDay"] is None and FK.FAM["shoppingDeadline"] == f"{d3}T10:00"
+T.action_undo(st["log_id"])
+assert FK.FAM["voteDeadline"] == {"weekday": 5, "time": "18:00"} and FK.FAM["shoppingDay"]["weekday"] == 6 and FK.FAM["shoppingDeadline"] is None
+dp = T.family_delete_proposal("nc", pp["vorschlaege"][1]["id"])
+assert "Spaghetti Bolognese" in dp["preview"] and len(FK.PROPOSALS) == 3
+T.action_confirm(dp["action_id"]); assert len(FK.PROPOSALS) == 2
+# Einkaufsliste
+ad = T.family_shopping_add("nc", ["1 l Milch", {"name": "Butter", "quantity": 250, "unit": "g", "note": "irische"}])
+assert [a["name"] for a in ad["artikel"]] == ["Milch", "Butter"] and not any(a["zusammengefuehrt"] for a in ad["artikel"])
+milk = ad["artikel"][0]["id"]
+ad2 = T.family_shopping_add("nc", [{"name": "Milch", "quantity": 0.5, "unit": "l"}])
+assert ad2["artikel"][0]["zusammengefuehrt"] and FK.ITEMS[milk]["quantity"] == 1.5 and len(FK.ITEMS) == 2
+T.action_undo(ad2["log_id"]); assert FK.ITEMS[milk]["quantity"] == 1.0
+upd = T.family_shopping_update("nc", milk, have=1.0)
+assert FK.ITEMS[milk]["status"] == "done" and upd["artikel"]["erledigt"]                      # genug da -> abgehakt
+T.action_undo(upd["log_id"]); assert FK.ITEMS[milk]["status"] == "open" and FK.ITEMS[milk]["haveQuantity"] is None
+sh = T.family_shopping("nc")
+assert [a["name"] for a in sh["artikel"]] == ["Milch", "Butter"] and sh["artikel"][1]["kaufen"] == "250 g" and sh["artikel"][1]["notiz"] == "irische"
+sy = T.family_shopping_sync("nc", week=d1)
+assert sy["neue_vorschlaege"] == 2 and FK.SYNCED[-1] == {"week": pl["woche"]}
+sug = T.family_shopping("nc")["vorschlaege_aus_plan"]
+assert [s["name"] for s in sug] == ["1 l Milch", "3 Eier"] and sug[0]["aus_plan"] == "Pfannkuchen"
+T.family_shopping_suggestions("nc", accept=[{"id": sug[1]["id"], "have": 1}], dismiss=[sug[0]["id"]])
+assert FK.ITEMS[sug[1]["id"]]["status"] == "open" and FK.ITEMS[sug[1]["id"]]["haveQuantity"] == 1 and sug[0]["id"] not in FK.ITEMS
+T.family_shopping_update("nc", milk, done=True)
+rm = T.family_shopping_remove("nc", item_ids=[sug[1]["id"]], clear_done=True)
+assert sorted(rm["artikel"]) == ["3 Eier", "Milch"] and [i["name"] for i in FK.ITEMS.values()] == ["Butter"]
+T.action_undo(rm["log_id"]); assert sorted(i["name"] for i in FK.ITEMS.values()) == ["3 Eier", "Butter", "Milch"]
+for bad in (lambda: T.family_propose("nc", [{"date": d1, "meal": "Frühstück", "title": "x"}]),
+            lambda: T.family_propose("nc", [{"date": "morgen", "meal": 1, "title": "x"}]),
+            lambda: T.family_propose("nc", [{"date": d1, "meal": 1}]), lambda: T.family_vote("nc", pizza, member="Oma"),
+            lambda: T.family_vote("nc", 99999), lambda: T.family_decide("nc", d1, 1),
+            lambda: T.family_settings("nc", vote_time="25:00"), lambda: T.family_settings("nc", vote_weekday="Funtag"),
+            lambda: T.family_shopping_update("nc", 99999, done=True), lambda: T.family_shopping_remove("nc", item_ids=[99999]),
+            lambda: T.family_propose("nurlesen", [{"date": d1, "meal": 1, "title": "x"}]), lambda: T.family_plan("nc", week="nächste")):
+    try:
+        bad(); raise SystemExit("Familytable-Schutz greift nicht")
+    except tools.ToolError:
+        pass
+FK.FAM["isParent"] = False
+try:
+    T.family_decide("nc", d1, 1, title="x"); raise SystemExit("Kind durfte festlegen")
+except tools.ToolError as e:
+    assert "nur Eltern" in str(e)
+FK.FAM["isParent"] = True
+db.x("UPDATE services SET config=json_set(config,'$.cookbook',json('false'),'$.familytable',json('false')) WHERE name='nc'")
+for bad in (lambda: T.cookbook_recipes("nc"), lambda: T.family_overview("nc")):
+    try:
+        bad(); raise SystemExit("App-Schalter greift nicht")
+    except tools.ToolError as e:
+        assert "nicht eingeschaltet" in str(e)
+from hub import web
+assert web.run_test("dav", {"preset": "nextcloud", "base_url": "http://127.0.0.1:8768", "username": "u", "caldav_url": "", "carddav_url": "",
+                            "cookbook": True, "familytable": True}, "geheim").endswith("Kochbuch: 2 Rezepte, Familytable: Familie Muster (Elternteil)"), \
+    web.run_test("dav", {"preset": "nextcloud", "base_url": "http://127.0.0.1:8768", "username": "u", "caldav_url": "", "carddav_url": "", "cookbook": True, "familytable": True}, "geheim")
+
 # ---------- osTicket gegen Test-Server ----------
 import fake_ost
 from hub import osticket as ostmod
@@ -552,7 +702,7 @@ for bad in (lambda: T.wiki_books("ghbwiki"), lambda: T.wiki_books("cloud"), lamb
         pass
 assert [d for d in T.list_services()["dienste"] if d["service"] == "ghbwiki"][0]["art"] == "wiki"
 db.x("DELETE FROM services WHERE name='ghbwiki'")
-print("Kalender, Kontakte, Deck, Dateien, School Planner, NextLedger, osTicket, Wiki, Freigabe, Rückgängig, Rechte: ok")
+print("Kalender, Kontakte, Deck, Dateien, School Planner, NextLedger, Kochbuch, Familytable, osTicket, Wiki, Freigabe, Rückgängig, Rechte: ok")
 
 # ---------- Mail-Werkzeuge gegen Test-IMAP-Server ----------
 import fake_imap
@@ -744,7 +894,7 @@ try:
     assert r.status_code == 200 and r.json()["result"]["serverInfo"]["name"] == "mcp-hub", r.text
     assert "Daten Dritter" in r.json()["result"]["instructions"]
     names = [t["name"] for t in rpc("tools/list").json()["result"]["tools"]]
-    assert len(names) == 92 and "mail_send" in names and "heartbeat" in names, names
+    assert len(names) == 116 and "mail_send" in names and "heartbeat" in names and "family_plan" in names, names
     r = rpc("tools/call", {"name": "list_services", "arguments": {}}).json()["result"]
     assert not r.get("isError") and "cloud" in r["content"][0]["text"], r
     r = rpc("tools/call", {"name": "calendar_events", "arguments": {"service": "cloud", "start": "2026-11-01", "end": "2027-01-01"}}).json()["result"]

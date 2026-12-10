@@ -133,7 +133,7 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith("/helpdesk/"):
             import fake_ost
             return fake_ost.handle(self, rawbody)
-        if "/apps/schoolplanner/api" in self.path or "/apps/nextledger/api" in self.path:
+        if any(f"/apps/{a}/api" in self.path for a in ("schoolplanner", "nextledger", "cookbook", "familytable")):
             import fake_apps
             return fake_apps.handle(self, rawbody)
         if self.path.startswith(("/remote.php/dav", "/ocs/v2.php/apps/files_sharing")) or "/attachments" in self.path:
@@ -192,7 +192,7 @@ class H(BaseHTTPRequestHandler):
             c.update({k: body[k] for k in ("title", "archived", "order") if k in body})
         return self.out(200, {k: v for k, v in view(c).items() if not k.startswith("_")})
 
-    do_GET = do_POST = do_PUT = do_DELETE = do_PROPFIND = do_MKCOL = do_MOVE = do_COPY = do_SEARCH = handle_any
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_PROPFIND = do_MKCOL = do_MOVE = do_COPY = do_SEARCH = handle_any
 
 
 def start(port=8768):

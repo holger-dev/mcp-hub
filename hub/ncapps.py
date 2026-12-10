@@ -1,6 +1,7 @@
-"""Eigene Nextcloud-Apps: School Planner (Unterrichtsplanung) und NextLedger (Buchhaltung)."""
-import hashlib
+"""Nextcloud-Apps: School Planner, NextLedger, Kochbuch (Cookbook) und Familytable."""
 import datetime as dt
+import hashlib
+import re
 import time
 from zoneinfo import ZoneInfo
 
@@ -37,12 +38,19 @@ class NcApp:
             raise AppError(f"{self.label} hat die Anfrage aus Sicherheitsgründen abgewiesen (CSRF-Prüfung). "
                            "Diese Funktion ist in der App nur für die Weboberfläche freigegeben.")
         if r.status_code == 404:
-            raise AppError(f"In {self.label} nicht gefunden. Ist die App installiert und stimmt die Nummer?")
+            msg = ""
+            try:
+                body = r.json()
+                msg = (body.get("error") or body.get("msg") or "") if isinstance(body, dict) else ""
+            except Exception:
+                pass
+            raise AppError(f"In {self.label} nicht gefunden{': ' + msg if msg else ''}. "
+                           "Ist die App installiert und stimmt die Nummer?")
         if r.status_code >= 400:
             msg = ""
             try:
                 body = r.json()
-                msg = body.get("message") or body.get("error") or ""
+                msg = body.get("message") or body.get("error") or body.get("msg") or ""
             except Exception:
                 pass
             raise AppError(f"{self.label} meldet Status {r.status_code}. {msg}".strip())
@@ -243,3 +251,228 @@ def totals(items: list, rate_bp: int, small: bool) -> tuple:
         subtotal += qty * unit
     tax = 0 if small else int(round(subtotal * rate_bp / 10000))
     return rows, subtotal, tax, subtotal + tax
+
+
+# ======================= Kochbuch (Cookbook) =======================
+
+def minutes_to_iso(value) -> str | None:
+    """Minuten als ISO-8601-Dauer, wie Cookbook sie speichert (PT1H20M). 0/None = keine Angabe."""
+    if value in (None, "", 0):
+        return None
+    m = int(value)
+    if m < 0 or m > 60 * 24 * 14:
+        raise AppError("Zeitangaben bitte in Minuten (0 bis 20160).")
+    return f"PT{m // 60}H{m % 60}M"
+
+
+def iso_to_minutes(value) -> int | None:
+    if not value or not isinstance(value, str):
+        return None
+    mt = re.fullmatch(r"P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", value.strip().upper())
+    if not mt:
+        return None
+    d, h, m, _ = (int(x or 0) for x in mt.groups())
+    return d * 1440 + h * 60 + m or None
+
+
+def keyword_list(value) -> list:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = value.split(",")
+    return [k.strip() for k in value if str(k).strip()]
+
+
+def _texts(value) -> list:
+    """Zutaten, Schritte, Werkzeuge: Cookbook speichert meist Text, manchmal schema.org-Objekte."""
+    out = []
+    for v in value or []:
+        if isinstance(v, dict):
+            v = v.get("text") or v.get("name") or ""
+        v = str(v).strip()
+        if v:
+            out.append(v)
+    return out
+
+
+class Cookbook(NcApp):
+    app = "cookbook"
+    label = "Kochbuch"
+    # Felder, die nur die Anzeige liefert und die beim Speichern nicht zurückgeschickt werden
+    _VIEW_ONLY = ("imageUrl", "imagePlaceholderUrl", "printImage")
+
+    def link(self, recipe_id) -> str:
+        return self.base[: -len("/api")] + f"/#/recipe/{recipe_id}"
+
+    def stubs(self, query: str = "", category=None, keyword: str = "") -> list:
+        if query:
+            rows = self.call("GET", "/v1/search/" + requests.utils.quote(query, safe=""))
+        elif category is not None:
+            rows = self.call("GET", "/v1/category/" + requests.utils.quote(category or "_", safe=""))
+        elif keyword:
+            rows = self.call("GET", "/v1/tags/" + requests.utils.quote(keyword, safe=""))
+        else:
+            rows = self.call("GET", "/v1/recipes")
+        return rows or []
+
+    def raw(self, recipe_id) -> dict:
+        r = self.call("GET", f"/v1/recipes/{int(recipe_id)}")
+        if not isinstance(r, dict):
+            raise AppError("Unlesbare Antwort vom Kochbuch.")
+        return r
+
+    def stored(self, recipe_id) -> dict:
+        """Das Rezept so, wie es zurückgeschrieben werden kann (ohne reine Anzeigefelder)."""
+        r = dict(self.raw(recipe_id))
+        for k in self._VIEW_ONLY:
+            r.pop(k, None)
+        r["id"] = str(r.get("id") or recipe_id)
+        return r
+
+    def save(self, recipe: dict) -> str:
+        """Ganzes Rezept speichern (Cookbook ersetzt immer das ganze Rezept). Liefert die Rezeptnummer."""
+        if recipe.get("id"):
+            rid = self.call("PUT", f"/v1/recipes/{int(recipe['id'])}", recipe)
+        else:
+            rid = self.call("POST", "/v1/recipes", recipe)
+        return str(rid)
+
+
+def recipe_view(cb: Cookbook, r: dict, full: bool = True) -> dict:
+    out = {"id": str(r.get("id") or r.get("recipe_id") or ""), "name": r.get("name") or "",
+           "kategorie": r.get("recipeCategory") or "", "schlagworte": keyword_list(r.get("keywords")),
+           "geaendert": (r.get("dateModified") or "")[:10]}
+    if full:
+        out.update(
+            portionen=r.get("recipeYield"), beschreibung=r.get("description") or "",
+            vorbereitung_min=iso_to_minutes(r.get("prepTime")), kochen_min=iso_to_minutes(r.get("cookTime")),
+            gesamt_min=iso_to_minutes(r.get("totalTime")),
+            zutaten=_texts(r.get("recipeIngredient")), zubereitung=_texts(r.get("recipeInstructions")),
+            werkzeuge=_texts(r.get("tool")), quelle=r.get("url") or "", bild=bool(r.get("image")),
+            link=cb.link(out["id"]))
+    return out
+
+
+# ======================= Familytable =======================
+
+WEEKDAYS = {"montag": 1, "dienstag": 2, "mittwoch": 3, "donnerstag": 4, "freitag": 5, "samstag": 6, "sonntag": 7,
+            "mo": 1, "di": 2, "mi": 3, "do": 4, "fr": 5, "sa": 6, "so": 7}
+WEEKDAY_NAMES = {v: k.capitalize() for k, v in WEEKDAYS.items() if len(k) > 2}
+
+
+def weekday(value) -> int:
+    if isinstance(value, int) or str(value).strip().isdigit():
+        n = int(value)
+    else:
+        n = WEEKDAYS.get(str(value).strip().lower().rstrip("."), 0)
+    if not 1 <= n <= 7:
+        raise AppError(f"Wochentag '{value}' unbekannt (Montag bis Sonntag oder 1 bis 7).")
+    return n
+
+
+def iso_week(value: str) -> str | None:
+    """'' = aktuelle Woche; '2026-W51' oder ein Datum in der Woche."""
+    value = (value or "").strip()
+    if not value:
+        return None
+    if re.fullmatch(r"\d{4}-W\d{2}", value.upper()):
+        return value.upper()
+    try:
+        y, w, _ = dt.date.fromisoformat(value).isocalendar()
+    except ValueError:
+        raise AppError(f"Woche '{value}' unverständlich (z. B. 2026-W51 oder ein Datum wie 2026-12-14).") from None
+    return f"{y}-W{w:02d}"
+
+
+class Family(NcApp):
+    app = "familytable"
+    label = "Familytable"
+
+    def families(self) -> list:
+        return self.call("GET", "/v1/families") or []
+
+    def pick(self, family_id: int = 0) -> dict:
+        """Die gewünschte Familie (mit Mitgliedern). Ohne Angabe die einzige, sonst eine Rückfrage."""
+        fams = self.families()
+        if not fams:
+            raise AppError("Das Konto ist in Familytable noch in keiner Familie. Eine Familie legt man in der App an.")
+        if family_id:
+            hit = next((f for f in fams if int(f["id"]) == int(family_id)), None)
+            if not hit:
+                raise AppError("Familie nicht gefunden. Vorhanden: " + ", ".join(f"{f['name']} (id {f['id']})" for f in fams))
+        elif len(fams) == 1:
+            hit = fams[0]
+        else:
+            raise AppError("Mehrere Familien vorhanden, bitte family_id angeben: "
+                           + ", ".join(f"{f['name']} (id {f['id']})" for f in fams))
+        return self.call("GET", f"/v1/families/{int(hit['id'])}")
+
+    def path(self, fam: dict, rest: str) -> str:
+        return f"/v1/families/{int(fam['id'])}{rest}"
+
+    def meal(self, fam: dict, value) -> int:
+        meals = fam.get("meals") or []
+        if isinstance(value, int) or str(value).strip().isdigit():
+            i = int(value)
+            if 0 <= i < len(meals):
+                return i
+        else:
+            want = str(value).strip().lower()
+            for i, name in enumerate(meals):
+                if name.lower() == want:
+                    return i
+        raise AppError(f"Mahlzeit '{value}' gibt es nicht. Vorhanden: "
+                       + ", ".join(f"{n} ({i})" for i, n in enumerate(meals)))
+
+    def member(self, fam: dict, value: str) -> str:
+        want = str(value).strip().lower()
+        for m in fam.get("members") or []:
+            if want in (m["uid"].lower(), (m.get("displayName") or "").lower(), (m.get("nickname") or "").lower()):
+                return m["uid"]
+        raise AppError(f"Mitglied '{value}' gibt es nicht. Vorhanden: "
+                       + ", ".join(m.get("displayName") or m["uid"] for m in fam.get("members") or []))
+
+    def plan(self, fam: dict, week: str | None = None) -> dict:
+        return self.call("GET", self.path(fam, "/plan"), params={"week": week} if week else None)
+
+    def find_proposal(self, fam: dict, proposal_id: int, weeks: int = 4):
+        """Sucht einen Vorschlag in der aktuellen und den folgenden Wochen: (Plan, Tag, Mahlzeit, Vorschlag)."""
+        week = None
+        for _ in range(weeks):
+            p = self.plan(fam, week)
+            for d in p.get("days") or []:
+                for m in d.get("meals") or []:
+                    for pr in m.get("proposals") or []:
+                        if int(pr["id"]) == int(proposal_id):
+                            return p, d, m, pr
+            week = p.get("nextWeek")
+        raise AppError(f"Vorschlag {proposal_id} nicht gefunden (gesucht in dieser und den nächsten {weeks - 1} Wochen).")
+
+    def shopping(self, fam: dict) -> dict:
+        return self.call("GET", self.path(fam, "/shopping"))
+
+
+def decision_body(decision: dict) -> dict:
+    """Eine frühere Festlegung so, dass sie sich wieder herstellen lässt."""
+    if decision.get("proposalId"):
+        return {"proposalId": int(decision["proposalId"])}
+    body = {"date": decision["date"], "meal": int(decision["meal"])}
+    if decision.get("recipeId"):
+        body["recipeId"] = str(decision["recipeId"])
+    else:
+        body["title"] = decision.get("title") or ""
+    return body
+
+
+def item_view(it: dict) -> dict:
+    d = it.get("display") or {}
+    return {"id": it["id"], "name": it.get("name"), "icon": it.get("icon") or "",
+            "kaufen": d.get("open") or "", "benoetigt": d.get("quantity") or "", "da": d.get("have") or "",
+            "notiz": it.get("note") or "", "erledigt": bool(it.get("done")),
+            "aus_plan": it.get("source") or "" if it.get("fromPlan") else ""}
+
+
+def item_restore(it: dict) -> dict:
+    """Werte, mit denen ein Artikel wieder angelegt oder zurückgesetzt wird."""
+    return {"name": it.get("name"), "quantity": it.get("quantity"), "unit": it.get("unit"),
+            "haveQuantity": it.get("haveQuantity"), "note": it.get("note")}

@@ -276,7 +276,8 @@ def read_service_form(form, kind: str, old: dict = None) -> tuple:
             cfg.update(base_url=base, caldav_url=root if form.get("use_cal") == "1" else "",
                        carddav_url=root if form.get("use_card") == "1" else "", deck=form.get("use_deck") == "1",
                        files=form.get("use_files") == "1", planner=form.get("use_planner") == "1",
-                       ledger=form.get("use_ledger") == "1",
+                       ledger=form.get("use_ledger") == "1", cookbook=form.get("use_cookbook") == "1",
+                       familytable=form.get("use_familytable") == "1",
                        files_root="/".join(files.clean(g("files_root"))))
         elif preset == "icloud":
             cfg.update(caldav_url="https://caldav.icloud.com/" if form.get("use_cal") == "1" else "",
@@ -287,7 +288,8 @@ def read_service_form(form, kind: str, old: dict = None) -> tuple:
                 if u and not u.startswith("https://"):
                     raise ValueError("Server-Adressen müssen mit https:// beginnen.")
         cfg["timezone"] = g("timezone") or config.DEFAULT_TZ
-        if not any((cfg["caldav_url"], cfg["carddav_url"], cfg.get("deck"), cfg.get("files"), cfg.get("planner"), cfg.get("ledger"))):
+        if not any((cfg["caldav_url"], cfg["carddav_url"], cfg.get("deck"), cfg.get("files"), cfg.get("planner"), cfg.get("ledger"),
+                    cfg.get("cookbook"), cfg.get("familytable"))):
             raise ValueError("Bitte mindestens eine Funktion auswählen.")
     if not cfg["username"]:
         raise ValueError("Token-ID fehlt." if kind == "bookstack" else "Benutzername fehlt.")
@@ -342,6 +344,19 @@ def run_test(kind: str, cfg: dict, password: str) -> str:
             parts.append(f"NextLedger: {n} Kunden")
         except ncapps.AppError as e:
             parts.append(f"NextLedger nicht erreichbar ({e})")
+    if cfg.get("preset") == "nextcloud" and cfg.get("cookbook"):
+        try:
+            n = len(ncapps.Cookbook(cfg["base_url"], cfg["username"], password).stubs())
+            parts.append(f"Kochbuch: {n} Rezepte")
+        except ncapps.AppError as e:
+            parts.append(f"Kochbuch nicht erreichbar ({e})")
+    if cfg.get("preset") == "nextcloud" and cfg.get("familytable"):
+        try:
+            fams = ncapps.Family(cfg["base_url"], cfg["username"], password).families()
+            parts.append("Familytable: " + (", ".join(f["name"] + (" (Elternteil)" if f.get("isParent") else "") for f in fams)
+                                            or "noch keine Familie"))
+        except ncapps.AppError as e:
+            parts.append(f"Familytable nicht erreichbar ({e})")
     return "Verbindung ok: " + ", ".join(parts)
 
 

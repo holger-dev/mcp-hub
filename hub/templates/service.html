@@ -51,6 +51,8 @@
 <label class="inline"><input type="checkbox" name="use_files" value="1" {{ 'checked' if cfg.use_files == '1' or (cfg.use_files is not defined and cfg.files) }}> Dateien (suchen, lesen, anlegen, ändern, verschieben, löschen)</label>
 <label class="inline"><input type="checkbox" name="use_planner" value="1" {{ 'checked' if cfg.use_planner == '1' or (cfg.use_planner is not defined and cfg.planner) }}> School Planner (Unterricht planen, Stunden und Elemente bearbeiten)</label>
 <label class="inline"><input type="checkbox" name="use_ledger" value="1" {{ 'checked' if cfg.use_ledger == '1' or (cfg.use_ledger is not defined and cfg.ledger) }}> NextLedger (Kunden, Vorgänge, Rechnungen, Angebote, Buchungen)</label>
+<label class="inline"><input type="checkbox" name="use_cookbook" value="1" {{ 'checked' if cfg.use_cookbook == '1' or (cfg.use_cookbook is not defined and cfg.cookbook) }}> Kochbuch (Rezepte lesen, anlegen, importieren, bereinigen)</label>
+<label class="inline"><input type="checkbox" name="use_familytable" value="1" {{ 'checked' if cfg.use_familytable == '1' or (cfg.use_familytable is not defined and cfg.familytable) }}> Familytable (Wochenplan, Abstimmungen, Einkaufsliste)</label>
 <label>Dateizugriff nur in diesem Ordner (leer = die ganze Cloud)<input name="files_root" value="{{ cfg.files_root or '' }}" placeholder="z. B. Claude oder Projekte/Ablage"></label>{% endif %}
 {% endif %}
 <label>Zeitzone<input name="timezone" value="{{ cfg.timezone or 'Europe/Berlin' }}"></label>
