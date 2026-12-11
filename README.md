@@ -61,6 +61,7 @@ set-password NAME | reset-totp NAME | lock [NAME]`.
 | NextLedger | Nextcloud-App (Häkchen am Nextcloud-Dienst): Überblick, Kunden, Vorgänge, Rechnungen, Angebote, Buchungen lesen; Kunden, Vorgänge, Buchungen mit Beleg anlegen; Rechnung und Angebot nur nach Vorschau; PDF in die Nextcloud legen |
 | Kochbuch (Cookbook) | Nextcloud-App (Häkchen am Nextcloud-Dienst): Rezepte suchen und lesen, anlegen, aus dem Netz importieren, bereinigen (Zutaten, Schritte, Zeiten, Kategorien, Schlagworte), Kategorien umbenennen; Löschen nur nach Vorschau |
 | Familytable | Nextcloud-App (Häkchen am Nextcloud-Dienst): Wochenplan, Vorschläge und Abstimmungen, Festlegen (auch „Spitzenreiter übernehmen“), Rückblick, Einstellungen, Einkaufsliste mit Abgleich zum Plan |
+| WordPress-Blog | REST-Schnittstelle mit Anwendungspasswort (Rolle Autor empfohlen): Beiträge, Entwürfe, Kategorien und Schlagwörter lesen; Entwürfe aus Markdown anlegen und ändern, Bilder aus Nextcloud oder Mailanhang hochladen; Veröffentlichen/Planen und Papierkorb nur nach Vorschau |
 | BookStack-Wiki | Suchen, Bücher und Seiten lesen, Seiten und Kapitel anlegen, Seiten ändern (Anmeldung per API-Token) |
 | osTicket | Tickets auflisten, suchen und lesen (mit Verlauf und Anhängen), interne Notizen, Status ändern, zuweisen, Ticket anlegen; Antworten an Nutzer nur nach Vorschau. Braucht das Plugin „Hub API“ aus `osticket-plugin/` in osTicket |
 | Kuma-Lebenszeichen | Werkzeug `heartbeat(name, status, msg)` meldet an Uptime-Kuma-Push-Monitore, ob eine geplante Aufgabe gelaufen ist (`up`) oder gescheitert (`down` mit kurzer Meldung). Im Dienst stehen die Kuma-Adresse und je Zeile `name=token`; die Tokens bleiben verschlüsselt im Hub. Recht „Organisieren“ = Lebenszeichen senden |
@@ -115,6 +116,9 @@ Nicht geprüft sind echte Server: IServ, Nextcloud, iCloud und der SMTP-Versand 
 Einzelheiten anders verhalten. Deshalb beim ersten Dienst mit Lesen beginnen.
 
 ## Grenzen dieser Version
+
+- Blog: Kategorien und Schlagwörter werden nur aus den vorhandenen gewählt, nicht neu angelegt (Rolle Autor).
+  Veröffentlichte Beiträge ändert der Hub nicht; Veröffentlichen lässt sich nicht zurücknehmen.
 
 - Serientermine: lesen, Titel/Ort/Beschreibung ändern und ganze Serie löschen geht; neu anlegen
   und Zeiten ändern noch nicht.

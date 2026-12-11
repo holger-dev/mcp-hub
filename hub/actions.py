@@ -2,7 +2,7 @@
 import json
 import time
 
-from . import config, crypto, db, dav, deck, files, mail, ncapps, osticket, wiki
+from . import blog, config, crypto, db, dav, deck, files, mail, ncapps, osticket, wiki
 
 
 class ActionError(Exception):
@@ -58,7 +58,7 @@ def execute(aid: str, via: str) -> dict:
         raise ActionError("Der Dienst existiert nicht mehr.")
     params = json.loads(crypto.dec(row["params"]))
     kind = row["kind"]
-    need = "send" if kind in ("mail_send", "osticket_reply") else "organize"
+    need = "send" if kind in ("mail_send", "osticket_reply", "blog_publish") else "organize"
     if not svc.perms[need]:
         raise ActionError(f"Dem Dienst '{svc.name}' fehlt das Recht '{need}'.")
     if kind == "mail_send":
@@ -223,6 +223,27 @@ def _deck_delete(svc, p):
             "sich in der Deck-Oberfläche über die gelöschten Elemente des Boards."}, None
 
 
+def blog_client(svc) -> blog.Blog:
+    if svc.kind != "wordpress":
+        raise ActionError(f"Der Dienst '{svc.name}' ist kein WordPress-Blog.")
+    return blog.Blog(svc.cfg["base_url"], svc.cfg["username"], svc.password)
+
+
+def _blog_publish(svc, p):
+    b = blog_client(svc)
+    data = {"status": "future", "date": p["date"]} if p.get("date") else {"status": "publish"}
+    post = b.call("POST", f"/posts/{int(p['id'])}", data)[0]
+    return {"status": "geplant" if post.get("status") == "future" else "veröffentlicht", "titel": p.get("title"),
+            "link": post.get("link"), "datum": post.get("date"),
+            "hinweis": "Veröffentlichen lässt sich nicht zurückholen: Feeds, Newsletter und Benachrichtigungen sind dann schon raus."}, None
+
+
+def _blog_trash(svc, p):
+    blog_client(svc).call("DELETE", f"/posts/{int(p['id'])}")
+    return {"status": "im Papierkorb", "titel": p.get("title"),
+            "hinweis": "Im Papierkorb von WordPress, dort 30 Tage wiederherstellbar."}, None
+
+
 def wiki_client(svc) -> wiki.Wiki:
     if svc.kind != "bookstack":
         raise ActionError(f"Der Dienst '{svc.name}' ist kein BookStack-Wiki.")
@@ -316,7 +337,7 @@ def _files_delete(svc, p):
             "wiederherstellen."}, None
 
 
-RUN = {"cookbook_delete": _cookbook_delete, "family_delete_proposal": _family_delete_proposal,
+RUN = {"blog_publish": _blog_publish, "blog_trash": _blog_trash, "cookbook_delete": _cookbook_delete, "family_delete_proposal": _family_delete_proposal,
        "osticket_reply": _osticket_reply, "planner_delete": _planner_delete, "ledger_document": _ledger_document, "files_delete": _files_delete, "wiki_delete": _wiki_delete, "deck_delete": _deck_delete, "mail_send": _send, "mail_delete": _move, "mail_move": _move, "dav_delete": _dav_delete,
        "contacts_copy": _contacts_copy}
 
@@ -329,7 +350,7 @@ def undo(log_id: int) -> str:
         raise ActionError("Wurde bereits rückgängig gemacht.")
     u = json.loads(crypto.dec(row["undo"]))
     svc = db.service(u["service"])
-    if not svc or not svc.perms["organize"]:
+    if not svc or not (svc.perms["organize"] or (u["kind"] == "blog_restore" and svc.perms["draft"])):
         raise ActionError("Dienst fehlt oder darf nicht organisiert werden.")
     if u["kind"].startswith(("planner_", "ledger_", "cookbook_", "family_")):
         app = {"planner": planner_client, "ledger": ledger_client, "cookbook": cookbook_client,
@@ -346,6 +367,13 @@ def undo(log_id: int) -> str:
         db.x("UPDATE audit SET undone=1 WHERE id=?", (log_id,))
         db.audit("undo", svc.name, f"Rückgängig #{log_id}: {text}")
         return text
+    if u["kind"] == "blog_restore":
+        b = blog_client(svc)
+        for step in u["steps"]:
+            b.call(step["method"], step["path"], step.get("data"), params=step.get("params"))
+        db.x("UPDATE audit SET undone=1 WHERE id=?", (log_id,))
+        db.audit("undo", svc.name, f"Rückgängig #{log_id}: {u['text']}")
+        return u["text"]
     if u["kind"].startswith("osticket_"):
         t = tickets_client(svc)
         if u["kind"] == "osticket_status":

@@ -12,7 +12,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
-from . import actions, config, crypto, dav, db, deck, files, kuma, mail, ncapps, oauth, osticket, wiki
+from . import actions, blog, config, crypto, dav, db, deck, files, kuma, mail, ncapps, oauth, osticket, wiki
 from .tools import mcp
 
 HERE = os.path.dirname(__file__)
@@ -249,6 +249,11 @@ def read_service_form(form, kind: str, old: dict = None) -> tuple:
         if not base.startswith("https://"):
             raise ValueError("Die osTicket-Adresse muss mit https:// beginnen.")
         cfg.update(base_url=base, username="api-key")
+    elif kind == "wordpress":
+        base = re.sub(r"/(wp-json|wp-admin|wp-login\.php)(/.*)?$", "", g("base_url").rstrip("/"))
+        if not base.startswith("https://"):
+            raise ValueError("Die Blog-Adresse muss mit https:// beginnen.")
+        cfg["base_url"] = base
     elif kind == "kuma":
         base = re.sub(r"/(api|dashboard)(/.*)?$", "", g("base_url").rstrip("/"))
         if not base.startswith("https://"):
@@ -304,6 +309,14 @@ def run_test(kind: str, cfg: dict, password: str) -> str:
         return f"{kuma.Kuma(cfg['base_url']).reachable()}, Lebenszeichen: {', '.join(cfg['names'])}"
     if kind == "mail":
         return mail.test(cfg, password)
+    if kind == "wordpress":
+        b = blog.Blog(cfg["base_url"], cfg["username"], password)
+        me = b.me()
+        if "administrator" in (me.get("roles") or []):
+            raise ValueError("Bitte einen eigenen Benutzer ohne Admin-Rechte verwenden (z. B. Rolle Autor).")
+        drafts = b.call("GET", "/posts", params={"status": "draft", "per_page": 1, "context": "edit"})[1].get("X-WP-Total", "0")
+        return (f"Verbindung ok: angemeldet als {me.get('name')} (Rolle {', '.join(me.get('roles') or ['?'])}), "
+                f"{drafts} eigene Entwürfe")
     if kind == "bookstack":
         return f"Verbindung ok: {len(wiki.Wiki(cfg['base_url'], cfg['username'], password).books())} Bücher"
     if kind == "osticket":
@@ -363,7 +376,7 @@ def run_test(kind: str, cfg: dict, password: str) -> str:
 @page("/services/new", ("GET", "POST"))
 async def service_new(request, form):
     kind = request.query_params.get("kind", "mail")
-    if kind not in ("mail", "dav", "bookstack", "osticket", "kuma"):
+    if kind not in ("mail", "dav", "bookstack", "osticket", "kuma", "wordpress"):
         kind = "mail"
     if form is None:
         preset = request.query_params.get("preset", "custom")
@@ -374,7 +387,8 @@ async def service_new(request, form):
         password = str(form.get("password", ""))
         if not password:
             raise ValueError("Token-Secret fehlt." if kind == "bookstack" else "API-Key fehlt." if kind == "osticket"
-                             else "Push-Tokens fehlen." if kind == "kuma" else "Passwort fehlt.")
+                             else "Push-Tokens fehlen." if kind == "kuma" else "Anwendungspasswort fehlt." if kind == "wordpress"
+                             else "Passwort fehlt.")
         label = str(form.get("label", "")).strip() or cfg["username"]
         name = slug(str(form.get("name", "")) or label)
         if db.service(name):

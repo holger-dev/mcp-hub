@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% block body %}
 {% set preset = cfg.preset or preset_q or 'custom' %}
-<section class="card"><h1>{% if svc %}{{ svc.label }} bearbeiten{% else %}{% if kind == 'mail' %}Mailkonto{% elif kind == 'bookstack' %}BookStack-Wiki{% elif kind == 'osticket' %}osTicket{% elif kind == 'kuma' %}Kuma-Lebenszeichen{% else %}{{ presets[preset] }}{% endif %} hinzufügen{% endif %}</h1>
+<section class="card"><h1>{% if svc %}{{ svc.label }} bearbeiten{% else %}{% if kind == 'mail' %}Mailkonto{% elif kind == 'bookstack' %}BookStack-Wiki{% elif kind == 'osticket' %}osTicket{% elif kind == 'kuma' %}Kuma-Lebenszeichen{% elif kind == 'wordpress' %}WordPress-Blog{% else %}{{ presets[preset] }}{% endif %} hinzufügen{% endif %}</h1>
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Bezeichnung<input name="label" value="{{ label or '' }}" placeholder="z. B. Firma" required></label>
 {% if not svc %}<label>Kurzname für Claude (klein, ohne Leerzeichen)<input name="name" value="{{ name or '' }}" placeholder="z. B. firma" pattern="[a-z0-9-]*"></label>{% endif %}
@@ -14,6 +14,9 @@
 <label>Adresse von osTicket<input name="base_url" type="url" value="{{ cfg.base_url or '' }}" placeholder="https://support.example.de" required></label>
 <p class="meta">Voraussetzung ist das Plugin „Hub API“ in osTicket (Ordner <code>hub-api</code> nach <code>include/plugins/</code>, dann unter Verwalten → Plugins hinzufügen, eine Instanz anlegen und aktivieren). Den API-Key erzeugst du in osTicket unter Verwalten → API für die IP-Adresse dieses Servers und trägst ihn hier und im Plugin ein.</p>
 <label>API-Key<input name="password" type="password" autocomplete="new-password" {{ 'required' if not svc }} placeholder="{{ 'unverändert lassen = leer' if svc }}"></label>
+{% elif kind == 'wordpress' %}
+<label>Adresse des Blogs<input name="base_url" type="url" value="{{ cfg.base_url or '' }}" placeholder="https://blog.example.de" required></label>
+<p class="meta">Am besten ein eigener Benutzer mit der Rolle Autor (darf nur eigene Beiträge schreiben). Das Anwendungspasswort erzeugst du in WordPress unter Benutzer → Profil → Anwendungspasswörter; die Leerzeichen darin sind egal. Nicht das normale Passwort verwenden.</p>
 {% elif kind == 'kuma' %}
 <label>Adresse von Uptime Kuma<input name="base_url" type="url" value="{{ cfg.base_url or '' }}" placeholder="https://status.example.de" required></label>
 <p class="meta">Lege in Kuma je Aufgabe einen Monitor vom Typ „Push“ an und trage hier pro Zeile <code>name=token</code> ein (statt des Tokens geht auch die ganze Push-Adresse). Claude ruft dann <code>heartbeat(name, status, msg)</code> auf. Die Tokens werden verschlüsselt abgelegt; beim Bearbeiten leer lassen = unverändert.{% if cfg.names %} Eingerichtet: {{ cfg.names|join(', ') }}.{% endif %}</p>
@@ -63,7 +66,9 @@
 
 <fieldset><legend>Was darf Claude hier?</legend>
 <label class="inline"><input type="checkbox" name="p_read" value="1" {{ 'checked' if perms.read }}> Lesen und suchen</label>
-<label class="inline"><input type="checkbox" name="p_organize" value="1" {{ 'checked' if perms.organize }}> {% if kind == 'bookstack' %}Organisieren (Seiten und Kapitel anlegen, Seiten ändern und löschen){% elif kind == 'osticket' %}Organisieren (interne Notizen, Status ändern, zuweisen, Tickets anlegen){% elif kind == 'kuma' %}Lebenszeichen senden (aus = Werkzeug abgeschaltet){% else %}Organisieren (verschieben, markieren, in den Papierkorb; Termine und Kontakte ändern){% endif %}</label>
+<label class="inline"><input type="checkbox" name="p_organize" value="1" {{ 'checked' if perms.organize }}> {% if kind == 'bookstack' %}Organisieren (Seiten und Kapitel anlegen, Seiten ändern und löschen){% elif kind == 'osticket' %}Organisieren (interne Notizen, Status ändern, zuweisen, Tickets anlegen){% elif kind == 'kuma' %}Lebenszeichen senden (aus = Werkzeug abgeschaltet){% elif kind == 'wordpress' %}Organisieren (Beiträge in den Papierkorb, immer erst nach deiner Freigabe){% else %}Organisieren (verschieben, markieren, in den Papierkorb; Termine und Kontakte ändern){% endif %}</label>
+{% if kind == 'wordpress' %}<label class="inline"><input type="checkbox" name="p_draft" value="1" {{ 'checked' if perms.draft }}> Entwürfe anlegen und ändern, Bilder hochladen (nie veröffentlicht)</label>
+<label class="inline"><input type="checkbox" name="p_send" value="1" {{ 'checked' if perms.send }}> Veröffentlichen oder planen (immer erst nach deiner Freigabe)</label>{% endif %}
 {% if kind == 'osticket' %}<label class="inline"><input type="checkbox" name="p_send" value="1" {{ 'checked' if perms.send }}> Antworten an Nutzer senden (immer erst nach deiner Freigabe)</label>{% endif %}
 {% if kind == 'mail' %}<label class="inline"><input type="checkbox" name="p_draft" value="1" {{ 'checked' if perms.draft }}> Entwürfe anlegen</label>
 <label class="inline"><input type="checkbox" name="p_send" value="1" {{ 'checked' if perms.send }}> Senden (immer erst nach deiner Freigabe)</label>{% endif %}

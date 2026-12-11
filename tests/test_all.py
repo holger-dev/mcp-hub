@@ -574,6 +574,81 @@ assert web.run_test("dav", {"preset": "nextcloud", "base_url": "http://127.0.0.1
                             "cookbook": True, "familytable": True}, "geheim").endswith("Kochbuch: 2 Rezepte, Familytable: Familie Muster (Elternteil)"), \
     web.run_test("dav", {"preset": "nextcloud", "base_url": "http://127.0.0.1:8768", "username": "u", "caldav_url": "", "carddav_url": "", "cookbook": True, "familytable": True}, "geheim")
 
+# ---------- WordPress-Blog gegen Test-Server ----------
+import base64 as _b64
+import fake_blog as FB
+FB.start(8770)
+db.x("INSERT INTO services(user_id,name,label,kind,config,secret,p_read,p_organize,p_draft,p_send,created) VALUES(1,?,?,?,?,?,1,1,1,1,?)",
+     ("blog", "Blog", "wordpress", json.dumps({"username": "claude", "base_url": "http://127.0.0.1:8770"}), crypto.enc("abcd efgh ijkl mnop"), time.time()))
+db.x("INSERT INTO services(user_id,name,label,kind,config,secret,p_read,p_organize,p_draft,p_send,created) VALUES(1,?,?,?,?,?,1,0,0,0,?)",
+     ("bloglesen", "Blog lesen", "wordpress", json.dumps({"username": "claude", "base_url": "http://127.0.0.1:8770"}), crypto.enc("abcd efgh ijkl mnop"), time.time()))
+bp = T.blog_posts("blog")
+assert [x["titel"] for x in bp["beitraege"]] == ["Mein Entwurf", "Hallo Welt"] and bp["beitraege"][0]["status"] == "Entwurf", bp
+assert [x["titel"] for x in T.blog_posts("blog", status="publish")["beitraege"]] == ["Hallo Welt"]
+assert [x["titel"] for x in T.blog_posts("blog", category="schule & it")["beitraege"]] == []
+tm = T.blog_terms("blog")
+assert {"id": 4, "name": "Schule & IT", "beitraege": 1} in tm["kategorien"] and tm["schlagwoerter"][0]["name"] == "Python"
+one = T.blog_post("blog", 11)
+assert one["quelltext"] and one["text"] == "<p>Text</p>" and one["kategorien"] == ["Allgemein"] and one["schlagwoerter"] == ["Python"]
+pub = T.blog_post("blog", 10)                                                     # fremder Beitrag: nur lesbarer Text
+assert not pub["quelltext"] and pub["text"] == "Erster Beitrag."
+cd = T.blog_create_draft("blog", "Jupyter im Unterricht", "## Warum\n\nWeil es **geht**.\n\n- eins\n- zwei",
+                         categories=["Schule & IT", 1], tags=["python"], excerpt="Kurz")
+nd = FB.POSTS[cd["id"]]
+assert nd["status"] == "draft" and nd["categories"] == [4, 1] and nd["tags"] == [9] and nd["excerpt"] == "Kurz"
+assert "<!-- wp:heading -->" in nd["content"] and "<strong>geht</strong>" in nd["content"] and "<!-- wp:list -->" in nd["content"]
+assert cd["vorschau"].endswith(f"?p={cd['id']}&preview=true")
+try:
+    T.blog_create_draft("blog", "x", "y", categories=["Neu"]); raise SystemExit("Unbekannte Kategorie angelegt")
+except tools.ToolError as e:
+    assert "gibt es nicht: Neu" in str(e) and "Allgemein" in str(e), e
+ud = T.blog_update_draft("blog", cd["id"], title="Jupyter im Unterricht (Entwurf 2)", content="<p>roh</p>", format="html", tags=[])
+assert nd["title"].endswith("(Entwurf 2)") and nd["content"] == "<p>roh</p>" and nd["tags"] == [] and ud["geaendert"] == ["Titel", "Text", "Schlagwörter"]
+T.action_undo(ud["log_id"]); assert nd["title"] == "Jupyter im Unterricht" and nd["tags"] == [9] and "wp:heading" in nd["content"]
+assert T.blog_update_draft("blog", cd["id"], excerpt="Kurz")["status"] == "unverändert"
+for bad in (lambda: T.blog_update_draft("blog", 10, title="x"), lambda: T.blog_create_draft("bloglesen", "x", "y"),
+            lambda: T.blog_publish("bloglesen", cd["id"]), lambda: T.blog_trash_post("bloglesen", cd["id"]),
+            lambda: T.blog_post("blog", 999), lambda: T.blog_publish("blog", 10), lambda: T.blog_publish("blog", cd["id"], date="morgen"),
+            lambda: T.blog_create_draft("blog", "x", "y", format="docx"), lambda: T.blog_posts("cloud")):
+    try:
+        bad(); raise SystemExit("Blog-Schutz greift nicht")
+    except tools.ToolError:
+        pass
+# Bilder: aus der Nextcloud, als base64, nie Nicht-Bilder; Rückgängig löscht wirklich
+fake_deck.FILES["/Bilder/tafel.png"] = b"\x89PNG fake"
+um = T.blog_upload_media("blog", "Tafelbild mit Klassendiagramm", cloud_service="nc", path="Bilder/tafel.png", caption="Stunde 3")
+assert FB.MEDIA[um["id"]]["alt_text"] == "Tafelbild mit Klassendiagramm" and FB.MEDIA[um["id"]]["type"] == "image/png" and um["markdown"].startswith("![Tafelbild")
+T.action_undo(um["log_id"]); assert um["id"] not in FB.MEDIA
+u2 = T.blog_upload_media("blog", "Logo", filename="logo.webp", data_base64=_b64.b64encode(b"RIFFxxxxWEBP").decode())
+assert FB.MEDIA[u2["id"]]["type"] == "image/webp"
+for bad in (lambda: T.blog_upload_media("blog", "x", cloud_service="nc", path="notiz.txt"),
+            lambda: T.blog_upload_media("blog", " ", filename="a.png", data_base64="aGk="),
+            lambda: T.blog_upload_media("blog", "x", filename="a.png", data_base64="kein base64!")):
+    try:
+        bad(); raise SystemExit("Upload-Schutz greift nicht")
+    except tools.ToolError:
+        pass
+# Veröffentlichen und Papierkorb nur nach Freigabe
+pb = T.blog_publish("blog", cd["id"], date="2026-12-24T09:00")
+assert "PLANEN für 2026-12-24 09:00" in pb["preview"] and "Schule & IT" in pb["preview"] and nd["status"] == "draft"
+rp = T.action_confirm(pb["action_id"]); assert nd["status"] == "future" and nd["date"] == "2026-12-24T09:00:00" and rp["status"] == "geplant"
+pb = T.blog_publish("blog", cd["id"]); assert "VERÖFFENTLICHEN" in pb["preview"]
+T.action_confirm(pb["action_id"]); assert nd["status"] == "publish"
+tp = T.blog_trash_post("blog", 11); assert "Mein Entwurf" in tp["preview"] and FB.POSTS[11]["status"] == "draft"
+T.action_confirm(tp["action_id"]); assert FB.POSTS[11]["status"] == "trash"
+cd2 = T.blog_create_draft("blog", "Wegwerf", "Text")
+T.action_undo(cd2["log_id"]); assert FB.POSTS[cd2["id"]]["status"] == "trash"
+# Verbindungstest: falsches Passwort und Admin-Konto
+from hub import web as _web
+assert _web.run_test("wordpress", {"base_url": "http://127.0.0.1:8770", "username": "claude"}, "abcdefghijklmnop").startswith("Verbindung ok: angemeldet als claude (Rolle author)")
+for pw_, user_, text_ in (("falsch", "claude", "Anmeldung abgelehnt"), ("admin pass word 1234", "chef", "ohne Admin-Rechte")):
+    try:
+        _web.run_test("wordpress", {"base_url": "http://127.0.0.1:8770", "username": user_}, pw_); raise SystemExit("Verbindungstest ließ durch")
+    except (ValueError, Exception) as e:
+        assert text_ in str(e), e
+cfgw, _ = _web.read_service_form({"base_url": "https://blog.example.de/wp-admin/", "username": "claude", "p_read": "1"}, "wordpress")
+assert cfgw["base_url"] == "https://blog.example.de"
+
 # ---------- osTicket gegen Test-Server ----------
 import fake_ost
 from hub import osticket as ostmod
@@ -702,7 +777,7 @@ for bad in (lambda: T.wiki_books("ghbwiki"), lambda: T.wiki_books("cloud"), lamb
         pass
 assert [d for d in T.list_services()["dienste"] if d["service"] == "ghbwiki"][0]["art"] == "wiki"
 db.x("DELETE FROM services WHERE name='ghbwiki'")
-print("Kalender, Kontakte, Deck, Dateien, School Planner, NextLedger, Kochbuch, Familytable, osTicket, Wiki, Freigabe, Rückgängig, Rechte: ok")
+print("Kalender, Kontakte, Deck, Dateien, School Planner, NextLedger, Kochbuch, Familytable, Blog, osTicket, Wiki, Freigabe, Rückgängig, Rechte: ok")
 
 # ---------- Mail-Werkzeuge gegen Test-IMAP-Server ----------
 import fake_imap
@@ -894,7 +969,7 @@ try:
     assert r.status_code == 200 and r.json()["result"]["serverInfo"]["name"] == "mcp-hub", r.text
     assert "Daten Dritter" in r.json()["result"]["instructions"]
     names = [t["name"] for t in rpc("tools/list").json()["result"]["tools"]]
-    assert len(names) == 116 and "mail_send" in names and "heartbeat" in names and "family_plan" in names, names
+    assert len(names) == 124 and "mail_send" in names and "heartbeat" in names and "family_plan" in names, names
     r = rpc("tools/call", {"name": "list_services", "arguments": {}}).json()["result"]
     assert not r.get("isError") and "cloud" in r["content"][0]["text"], r
     r = rpc("tools/call", {"name": "calendar_events", "arguments": {"service": "cloud", "start": "2026-11-01", "end": "2027-01-01"}}).json()["result"]
