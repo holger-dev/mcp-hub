@@ -253,7 +253,7 @@ def read_service_form(form, kind: str, old: dict = None) -> tuple:
         base = re.sub(r"/(wp-json|wp-admin|wp-login\.php)(/.*)?$", "", g("base_url").rstrip("/"))
         if not base.startswith("https://"):
             raise ValueError("Die Blog-Adresse muss mit https:// beginnen.")
-        cfg["base_url"] = base
+        cfg.update(base_url=base, site_admin=form.get("site_admin") == "1")
     elif kind == "kuma":
         base = re.sub(r"/(api|dashboard)(/.*)?$", "", g("base_url").rstrip("/"))
         if not base.startswith("https://"):
@@ -312,8 +312,12 @@ def run_test(kind: str, cfg: dict, password: str) -> str:
     if kind == "wordpress":
         b = blog.Blog(cfg["base_url"], cfg["username"], password)
         me = b.me()
-        if "administrator" in (me.get("roles") or []):
-            raise ValueError("Bitte einen eigenen Benutzer ohne Admin-Rechte verwenden (z. B. Rolle Autor).")
+        roles = me.get("roles") or []
+        if "administrator" in roles and not cfg.get("site_admin"):
+            raise ValueError("Dieser Blog-Benutzer ist Administrator. Entweder 'Website verwalten' einschalten "
+                             "oder einen Benutzer mit der Rolle Autor bzw. Redakteur verwenden.")
+        if cfg.get("site_admin") and "administrator" not in roles:
+            raise ValueError("'Website verwalten' braucht in WordPress die Rolle Administrator für den Blog-Benutzer.")
         drafts = b.call("GET", "/posts", params={"status": "draft", "per_page": 1, "context": "edit"})[1].get("X-WP-Total", "0")
         return (f"Verbindung ok: angemeldet als {me.get('name')} (Rolle {', '.join(me.get('roles') or ['?'])}), "
                 f"{drafts} eigene Entwürfe")

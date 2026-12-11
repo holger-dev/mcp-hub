@@ -58,7 +58,7 @@ def execute(aid: str, via: str) -> dict:
         raise ActionError("Der Dienst existiert nicht mehr.")
     params = json.loads(crypto.dec(row["params"]))
     kind = row["kind"]
-    need = "send" if kind in ("mail_send", "osticket_reply", "blog_publish") else "organize"
+    need = "send" if kind in ("mail_send", "osticket_reply", "blog_publish", "blog_live") else "organize"
     if not svc.perms[need]:
         raise ActionError(f"Dem Dienst '{svc.name}' fehlt das Recht '{need}'.")
     if kind == "mail_send":
@@ -229,17 +229,36 @@ def blog_client(svc) -> blog.Blog:
     return blog.Blog(svc.cfg["base_url"], svc.cfg["username"], svc.password)
 
 
+def _blog_live(svc, p):
+    """Freigegebene Live-Änderungen am Blog ausführen; der Stand fürs Rückgängig wird erst jetzt gelesen."""
+    b = blog_client(svc)
+    undo = []
+    for op in p["ops"]:
+        if op.get("snapshot"):
+            cur = b.call("GET", op["path"], params={"context": "edit"})[0]
+            raw = lambda k: (cur.get(k) or {}).get("raw", "") if isinstance(cur.get(k), dict) and "raw" in (cur.get(k) or {}) else cur.get(k)
+            undo.append({"method": "POST", "path": op["path"], "data": {k: raw(k) for k in op["snapshot"]}})
+        res = b.call(op["method"], op["path"], op.get("data"), params=op.get("params"))[0]
+        if op.get("undo"):
+            undo.append(op["undo"])
+        if op.get("undo_create") and isinstance(res, dict) and res.get("id"):
+            path, _, q = op["undo_create"].format(id=res["id"]).partition("?")
+            undo.append({"method": "DELETE", "path": path, "params": dict(x.split("=") for x in q.split("&")) if q else None})
+    return ({"status": "ausgeführt", "was": p.get("title")},
+            {"kind": "blog_restore", "service": svc.name, "text": "Vorigen Stand wiederhergestellt.", "steps": undo[::-1]} if undo else None)
+
+
 def _blog_publish(svc, p):
     b = blog_client(svc)
     data = {"status": "future", "date": p["date"]} if p.get("date") else {"status": "publish"}
-    post = b.call("POST", f"/posts/{int(p['id'])}", data)[0]
+    post = b.call("POST", f"/{p.get('kind', 'posts')}/{int(p['id'])}", data)[0]
     return {"status": "geplant" if post.get("status") == "future" else "veröffentlicht", "titel": p.get("title"),
             "link": post.get("link"), "datum": post.get("date"),
             "hinweis": "Veröffentlichen lässt sich nicht zurückholen: Feeds, Newsletter und Benachrichtigungen sind dann schon raus."}, None
 
 
 def _blog_trash(svc, p):
-    blog_client(svc).call("DELETE", f"/posts/{int(p['id'])}")
+    blog_client(svc).call("DELETE", f"/{p.get('kind', 'posts')}/{int(p['id'])}")
     return {"status": "im Papierkorb", "titel": p.get("title"),
             "hinweis": "Im Papierkorb von WordPress, dort 30 Tage wiederherstellbar."}, None
 
@@ -337,7 +356,7 @@ def _files_delete(svc, p):
             "wiederherstellen."}, None
 
 
-RUN = {"blog_publish": _blog_publish, "blog_trash": _blog_trash, "cookbook_delete": _cookbook_delete, "family_delete_proposal": _family_delete_proposal,
+RUN = {"blog_live": _blog_live, "blog_publish": _blog_publish, "blog_trash": _blog_trash, "cookbook_delete": _cookbook_delete, "family_delete_proposal": _family_delete_proposal,
        "osticket_reply": _osticket_reply, "planner_delete": _planner_delete, "ledger_document": _ledger_document, "files_delete": _files_delete, "wiki_delete": _wiki_delete, "deck_delete": _deck_delete, "mail_send": _send, "mail_delete": _move, "mail_move": _move, "dav_delete": _dav_delete,
        "contacts_copy": _contacts_copy}
 
@@ -350,7 +369,7 @@ def undo(log_id: int) -> str:
         raise ActionError("Wurde bereits rückgängig gemacht.")
     u = json.loads(crypto.dec(row["undo"]))
     svc = db.service(u["service"])
-    if not svc or not (svc.perms["organize"] or (u["kind"] == "blog_restore" and svc.perms["draft"])):
+    if not svc or not (svc.perms["organize"] or (u["kind"] == "blog_restore" and (svc.perms["draft"] or svc.perms["send"]))):
         raise ActionError("Dienst fehlt oder darf nicht organisiert werden.")
     if u["kind"].startswith(("planner_", "ledger_", "cookbook_", "family_")):
         app = {"planner": planner_client, "ledger": ledger_client, "cookbook": cookbook_client,

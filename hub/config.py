@@ -1,7 +1,7 @@
 """Konfiguration aus Umgebungsvariablen (.env)."""
 import os
 
-VERSION = "3.3"
+VERSION = "3.4"
 
 BASE_URL = os.environ.get("HUB_BASE_URL", "http://localhost:8000").rstrip("/")
 DATA_DIR = os.environ.get("HUB_DATA_DIR", "./data")

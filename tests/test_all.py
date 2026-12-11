@@ -641,13 +641,109 @@ T.action_undo(cd2["log_id"]); assert FB.POSTS[cd2["id"]]["status"] == "trash"
 # Verbindungstest: falsches Passwort und Admin-Konto
 from hub import web as _web
 assert _web.run_test("wordpress", {"base_url": "http://127.0.0.1:8770", "username": "claude"}, "abcdefghijklmnop").startswith("Verbindung ok: angemeldet als claude (Rolle author)")
-for pw_, user_, text_ in (("falsch", "claude", "Anmeldung abgelehnt"), ("admin pass word 1234", "chef", "ohne Admin-Rechte")):
+for pw_, user_, text_ in (("falsch", "claude", "Anmeldung abgelehnt"), ("admin pass word 1234", "chef", "Website verwalten")):
     try:
         _web.run_test("wordpress", {"base_url": "http://127.0.0.1:8770", "username": user_}, pw_); raise SystemExit("Verbindungstest ließ durch")
     except (ValueError, Exception) as e:
         assert text_ in str(e), e
 cfgw, _ = _web.read_service_form({"base_url": "https://blog.example.de/wp-admin/", "username": "claude", "p_read": "1"}, "wordpress")
-assert cfgw["base_url"] == "https://blog.example.de"
+assert cfgw["base_url"] == "https://blog.example.de" and cfgw["site_admin"] is False
+try:
+    _web.run_test("wordpress", {"base_url": "http://127.0.0.1:8770", "username": "claude", "site_admin": True}, "abcdefghijklmnop"); raise SystemExit("Autor als Website-Admin")
+except ValueError as e:
+    assert "Rolle Administrator" in str(e)
+assert _web.run_test("wordpress", {"base_url": "http://127.0.0.1:8770", "username": "chef", "site_admin": True}, "admin pass word 1234").startswith("Verbindung ok")
+# Seiten lesen geht auch als Autor; Website-Verwaltung nur mit Häkchen
+assert [x["titel"] for x in T.blog_posts("blog", type="pages", status="publish")["seiten"]] == ["Impressum"]
+assert T.blog_post("blog", 20, type="pages")["text"] == "Holger Muster"
+try:
+    T.blog_site("blog"); raise SystemExit("Website-Verwaltung ohne Häkchen")
+except tools.ToolError as e:
+    assert "nicht eingeschaltet" in str(e)
+FB.ADMIN[0] = True
+db.x("UPDATE services SET config=json_set(config,'$.site_admin',json('true')) WHERE name='blog'")
+site = T.blog_site("blog")
+assert site["einstellungen"]["Titel der Website"] == "Muster-Blog" and site["theme"]["block_theme"] and site["menu_positionen"] == {"primary": 3}
+assert site["anzahl"]["kommentare_wartend"] == 1
+# Seite live ändern: Vorschau, dann Rückgängig
+pl = T.blog_update_live("blog", 20, type="pages", content="Holger Muster\n\nMusterweg 1", menu_order=1)
+assert "SEITE LIVE ÄNDERN" in pl["preview"] and "Musterweg 1" in pl["preview"] and "Reihenfolge: 2 -> 1" in pl["preview"]
+assert "Musterweg" not in FB.POSTS[20]["content"]
+rl = T.action_confirm(pl["action_id"]); assert "Musterweg 1" in FB.POSTS[20]["content"] and FB.POSTS[20]["menu_order"] == 1 and rl["rueckgaengig_moeglich"]
+T.action_undo(rl["log_id"]); assert FB.POSTS[20]["content"].startswith("<!-- wp:paragraph -->\n<p>Holger Muster") and FB.POSTS[20]["menu_order"] == 2
+nd2 = T.blog_create_draft("blog", "Kontakt", "Schreib mir.", type="pages", parent=20)
+assert FB.POSTS[nd2["id"]]["type"] == "page" and FB.POSTS[nd2["id"]]["parent"] == 20 and "page_id=" in nd2["vorschau"]
+try:
+    T.blog_create_draft("blog", "x", "y", type="pages", categories=["Allgemein"]); raise SystemExit("Seite mit Kategorie")
+except tools.ToolError:
+    pass
+pp2 = T.blog_publish("blog", nd2["id"], type="pages"); T.action_confirm(pp2["action_id"]); assert FB.POSTS[nd2["id"]]["status"] == "publish"
+# Einstellungen
+se = T.blog_update_settings("blog", {"description": "Notizen aus Schule und Technik", "posts_per_page": 10})
+assert "Untertitel: 'Notizen' -> 'Notizen aus Schule und Technik'" in se["preview"] and "Beiträge pro Seite" not in se["preview"]
+rs = T.action_confirm(se["action_id"]); assert FB.SETTINGS["description"] == "Notizen aus Schule und Technik"
+T.action_undo(rs["log_id"]); assert FB.SETTINGS["description"] == "Notizen"
+try:
+    T.blog_update_settings("blog", {"admin_email": "x@y.de"}); raise SystemExit("Unbekannte Einstellung durchgelassen")
+except tools.ToolError as e:
+    assert "Unbekannte Einstellungen" in str(e)
+# Menü: hinzufügen, umbenennen, entfernen, alles auf einmal zurück
+mn = T.blog_menus("blog")["menues"][0]
+assert mn["name"] == "Hauptmenü" and [e["titel"] for e in mn["eintraege"]] == ["Start", "Impressum"]
+cm = T.blog_change_menu("blog", 3, add=[{"title": "Kontakt", "page_id": nd2["id"], "position": 3}], update=[{"id": 31, "title": "Startseite"}], remove=[32])
+assert "+ Kontakt" in cm["preview"] and "- Impressum" in cm["preview"] and len(FB.ITEMS) == 2
+rc = T.action_confirm(cm["action_id"])
+assert sorted(i["title"] for i in FB.ITEMS.values()) == ["Kontakt", "Startseite"]
+T.action_undo(rc["log_id"])
+assert sorted((i["title"], i.get("object_id")) for i in FB.ITEMS.values()) == [("Impressum", 20), ("Start", 0)]
+# Vorlage, Stile, Widget, Plugin
+assert T.blog_templates("blog", kind="template-parts")["vorlagen"][0]["bereich"] == "footer"
+tp_ = T.blog_template("blog", "muster//footer", kind="template-parts")["quelltext"]
+try:
+    T.blog_update_template("blog", "muster//footer", "<!-- wp:paragraph --><p>kaputt</p>", kind="template-parts"); raise SystemExit("Kaputte Vorlage durchgelassen")
+except tools.ToolError as e:
+    assert "Blockkommentare" in str(e)
+ut = T.blog_update_template("blog", "muster//footer", tp_.replace("© Muster", "© 2026 Muster"), kind="template-parts")
+rt = T.action_confirm(ut["action_id"]); assert "2026" in FB.TEMPLATES["muster//footer"]["content"]
+T.action_undo(rt["log_id"]); assert FB.TEMPLATES["muster//footer"]["content"] == tp_
+us = T.blog_update_styles("blog", styles={"color": {"background": "#fff"}})
+rs2 = T.action_confirm(us["action_id"]); assert FB.STYLES[77]["styles"]["color"] == {"text": "#111", "background": "#fff"}       # eingemischt
+T.action_undo(rs2["log_id"]); assert FB.STYLES[77]["styles"]["color"] == {"text": "#111"}
+assert T.blog_widgets("blog")["bereiche"][0]["widgets"][0]["inhalt"] == "Hallo"
+uw = T.blog_update_widget("blog", "block-2", "<!-- wp:paragraph --><p>Servus</p><!-- /wp:paragraph -->")
+rw = T.action_confirm(uw["action_id"]); T.action_undo(rw["log_id"]); assert FB.WIDGETS["block-2"]["instance"]["raw"]["content"] == "<p>Hallo</p>"
+assert T.blog_plugins("blog")["plugins"][0]["aktiv"] is True
+tg = T.blog_toggle_plugin("blog", "Akismet", False); assert "PLUGIN AUSSCHALTEN" in tg["preview"]
+rg = T.action_confirm(tg["action_id"]); assert FB.PLUGINS["akismet/akismet"]["status"] == "inactive"
+T.action_undo(rg["log_id"]); assert FB.PLUGINS["akismet/akismet"]["status"] == "active"
+assert T.blog_toggle_plugin("blog", "akismet/akismet", True)["status"] == "unverändert"
+for bad in (lambda: T.blog_toggle_plugin("blog", "hello-dolly", True), lambda: T.blog_change_menu("blog", 3, remove=[999]),
+            lambda: T.blog_update_styles("blog"), lambda: T.blog_change_menu("blog", 3)):
+    try:
+        bad(); raise SystemExit("Website-Schutz greift nicht")
+    except tools.ToolError:
+        pass
+# Kommentare, Begriffe, Medien
+ck = T.blog_comments("blog")["kommentare"]
+assert ck[0]["von"] == "Leserin" and ck[0]["status"] == "wartet"
+mo = T.blog_moderate_comment("blog", 5, "approve"); assert FB.COMMENTS[5]["status"] == "approved"
+T.action_undo(mo["log_id"]); assert FB.COMMENTS[5]["status"] == "hold"
+rp_ = T.blog_reply_comment("blog", 5, "Danke dir!"); assert "Leserin" in rp_["preview"] and "Danke dir!" in rp_["preview"]
+rr = T.action_confirm(rp_["action_id"]); reply = max(FB.COMMENTS); assert FB.COMMENTS[reply]["parent"] == 5
+T.action_undo(rr["log_id"]); assert FB.COMMENTS[reply]["status"] == "trash"
+ct = T.blog_create_term("blog", "categories", "Unterricht", parent="Schule & IT")
+assert any(t["name"] == "Unterricht" and t["parent"] == 4 for t in FB.CATS)
+T.action_undo(ct["log_id"]); assert not any(t["name"] == "Unterricht" for t in FB.CATS)
+um2 = T.blog_update_media("blog", u2["id"], alt_text="Logo des Blogs"); assert FB.MEDIA[u2["id"]]["alt_text"] == "Logo des Blogs"
+T.action_undo(um2["log_id"]); assert FB.MEDIA[u2["id"]]["alt_text"] == "Logo"
+assert T.blog_media("blog")["medien"][0]["alt"] == "Logo"
+db.x("UPDATE services SET p_send=0 WHERE name='blog'")
+try:
+    T.blog_update_settings("blog", {"title": "X"}); raise SystemExit("Live-Änderung ohne Recht")
+except tools.ToolError:
+    pass
+db.x("UPDATE services SET p_send=1 WHERE name='blog'")
+FB.ADMIN[0] = False
 
 # ---------- osTicket gegen Test-Server ----------
 import fake_ost
@@ -969,7 +1065,7 @@ try:
     assert r.status_code == 200 and r.json()["result"]["serverInfo"]["name"] == "mcp-hub", r.text
     assert "Daten Dritter" in r.json()["result"]["instructions"]
     names = [t["name"] for t in rpc("tools/list").json()["result"]["tools"]]
-    assert len(names) == 124 and "mail_send" in names and "heartbeat" in names and "family_plan" in names, names
+    assert len(names) == 144 and "mail_send" in names and "heartbeat" in names and "family_plan" in names, names
     r = rpc("tools/call", {"name": "list_services", "arguments": {}}).json()["result"]
     assert not r.get("isError") and "cloud" in r["content"][0]["text"], r
     r = rpc("tools/call", {"name": "calendar_events", "arguments": {"service": "cloud", "start": "2026-11-01", "end": "2027-01-01"}}).json()["result"]

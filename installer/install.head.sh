@@ -6,7 +6,7 @@ set -euo pipefail
 
 DIR="${HUB_INSTALL_DIR:-/opt/mcp-hub}"
 SKIP_SYSTEM="${HUB_SKIP_SYSTEM:-0}"   # 1 = nur entpacken und .env erzeugen (für Tests)
-HUB_VERSION="3.3"
+HUB_VERSION="3.4"
 say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 
 if [ "$SKIP_SYSTEM" != "1" ] && [ "$(id -u)" != "0" ]; then
