@@ -15,7 +15,7 @@ POSTS = {
     11: {"id": 11, "status": "draft", "author": 2, "title": "Mein Entwurf", "content": "<p>Text</p>", "excerpt": "", "categories": [1],
          "tags": [9], "featured_media": 0, "date": "2026-12-01T09:00:00", "modified": "2026-12-02T09:00:00"},
 }
-POSTS[20] = {"id": 20, "type": "page", "status": "publish", "author": 1, "title": "Impressum", "content": "<!-- wp:paragraph -->\n<p>Holger Muster</p>\n<!-- /wp:paragraph -->",
+POSTS[20] = {"id": 20, "type": "page", "status": "publish", "author": 1, "title": "Impressum", "content": "<!-- wp:paragraph -->\n<p>Max Muster</p>\n<!-- /wp:paragraph -->",
              "excerpt": "", "parent": 0, "menu_order": 2, "featured_media": 0, "date": "2026-01-01T10:00:00", "modified": "2026-01-01T10:00:00", "slug": "impressum"}
 for _x in POSTS.values():
     _x.setdefault("type", "post")

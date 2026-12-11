@@ -116,9 +116,9 @@ assert dav.vtimezone("Asia/Tokyo", 2027).children[0].get("TZOFFSETTO") == "+0900
 ny = dav.serialize(dav.vtimezone("America/New_York", 2027))
 assert "BYMONTH=3;BYDAY=2SU" in ny and "BYMONTH=11;BYDAY=1SU" in ny and "TZOFFSETTO:-0400" in ny, ny
 c = T.contacts_create("cloud", "Erika Mustermann", "Kontakte", ["erika@example.org"], ["+49 40 123"], "Muster GmbH",
-                      birthday="1980-05-17", street="Musterweg 1", postal_code="22929", city="Kasseburg")
+                      birthday="1980-05-17", street="Musterweg 1", postal_code="12345", city="Musterstadt")
 k0 = T.contacts_search("cloud", "erika", "Kontakte")["kontakte"][0]
-assert k0["birthday"] == "1980-05-17" and k0["addresses"] == ["Musterweg 1, Kasseburg, 22929"], k0
+assert k0["birthday"] == "1980-05-17" and k0["addresses"] == ["Musterweg 1, Musterstadt, 12345"], k0
 T.contacts_update("cloud", c["url"], city="Hamburg", street="Neuer Weg 2", postal_code="20095", birthday="")
 k0 = T.contacts_search("cloud", "erika", "Kontakte")["kontakte"][0]
 assert k0["birthday"] == "" and k0["addresses"] == ["Neuer Weg 2, Hamburg, 20095"] and k0["org"] == "Muster GmbH", k0
@@ -655,7 +655,7 @@ except ValueError as e:
 assert _web.run_test("wordpress", {"base_url": "http://127.0.0.1:8770", "username": "chef", "site_admin": True}, "admin pass word 1234").startswith("Verbindung ok")
 # Seiten lesen geht auch als Autor; Website-Verwaltung nur mit Häkchen
 assert [x["titel"] for x in T.blog_posts("blog", type="pages", status="publish")["seiten"]] == ["Impressum"]
-assert T.blog_post("blog", 20, type="pages")["text"] == "Holger Muster"
+assert T.blog_post("blog", 20, type="pages")["text"] == "Max Muster"
 try:
     T.blog_site("blog"); raise SystemExit("Website-Verwaltung ohne Häkchen")
 except tools.ToolError as e:
@@ -666,11 +666,11 @@ site = T.blog_site("blog")
 assert site["einstellungen"]["Titel der Website"] == "Muster-Blog" and site["theme"]["block_theme"] and site["menu_positionen"] == {"primary": 3}
 assert site["anzahl"]["kommentare_wartend"] == 1
 # Seite live ändern: Vorschau, dann Rückgängig
-pl = T.blog_update_live("blog", 20, type="pages", content="Holger Muster\n\nMusterweg 1", menu_order=1)
+pl = T.blog_update_live("blog", 20, type="pages", content="Max Muster\n\nMusterweg 1", menu_order=1)
 assert "SEITE LIVE ÄNDERN" in pl["preview"] and "Musterweg 1" in pl["preview"] and "Reihenfolge: 2 -> 1" in pl["preview"]
 assert "Musterweg" not in FB.POSTS[20]["content"]
 rl = T.action_confirm(pl["action_id"]); assert "Musterweg 1" in FB.POSTS[20]["content"] and FB.POSTS[20]["menu_order"] == 1 and rl["rueckgaengig_moeglich"]
-T.action_undo(rl["log_id"]); assert FB.POSTS[20]["content"].startswith("<!-- wp:paragraph -->\n<p>Holger Muster") and FB.POSTS[20]["menu_order"] == 2
+T.action_undo(rl["log_id"]); assert FB.POSTS[20]["content"].startswith("<!-- wp:paragraph -->\n<p>Max Muster") and FB.POSTS[20]["menu_order"] == 2
 nd2 = T.blog_create_draft("blog", "Kontakt", "Schreib mir.", type="pages", parent=20)
 assert FB.POSTS[nd2["id"]]["type"] == "page" and FB.POSTS[nd2["id"]]["parent"] == 20 and "page_id=" in nd2["vorschau"]
 try:
