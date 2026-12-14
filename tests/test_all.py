@@ -215,6 +215,53 @@ pd = T.deck_delete_card("nc", 1, 10, kid)
 assert "Release 2.3 vorbereiten" in pd["preview"] and kid in fake_deck.CARDS
 T.action_confirm(pd["action_id"]); assert kid not in fake_deck.CARDS
 k2 = T.deck_create_card("nc", 1, 10, "Kurz"); T.action_undo(k2["log_id"]); assert not fake_deck.CARDS
+# Boards, Labels, Board-Wechsel, Fälligkeits-Überblick (3.5)
+nb = T.deck_create_board("nc", "Projekte", "#1E88E5")
+pb = nb["board_id"]; assert fake_deck.BOARDS[pb]["color"] == "1e88e5" and nb["titel"] == "Projekte"
+try:
+    T.deck_create_board("nc", "Falsch", "blau"); raise SystemExit("Farbprüfung fehlt")
+except tools.ToolError:
+    pass
+ps = T.deck_create_stack("nc", pb, "Aktiv")["stapel_id"]
+assert fake_deck.STACKS[ps]["boardId"] == pb
+lb = T.deck_create_label("nc", pb, "Wichtig", "00ff00")
+assert lb["status"] == "angelegt" and T.deck_create_label("nc", pb, "wichtig ")["status"] == "vorhanden"
+assert T.deck_update_label("nc", pb, lb["label_id"], color="0000ff")["farbe"] == "0000ff"
+assert T.deck_update_board("nc", pb, title="Projekte 2027")["titel"] == "Projekte 2027"
+assert [b for b in T.deck_boards("nc")["boards"] if b["id"] == pb][0]["labels"][0]["farbe"] == "0000ff"
+# echter Board-Wechsel: Label „Wichtig“ wird auf das gleichnamige im Ziel umgehängt
+mk = T.deck_create_card("nc", 1, 10, "Umzug", "Text", due="2026-11-20T10:00", label_ids=[5], assign=["mia"])["karte"]["id"]
+mv2 = T.deck_move_card("nc", 1, 10, mk, ps, target_board_id=pb)
+assert mv2["art"] == "in anderes Board verschoben" and fake_deck.CARDS[mk]["stackId"] == ps, mv2
+assert fake_deck.CARDS[mk]["_labels"] == {lb["label_id"]} and mv2["labels_uebernommen"] == ["Wichtig"], fake_deck.CARDS[mk]
+T.action_undo(mv2["log_id"]); assert fake_deck.CARDS[mk]["stackId"] == 10
+# Deck lässt keinen Board-Wechsel zu: Kopie im Ziel, Original archiviert, Rückgängig stellt es wieder her
+fake_deck.CROSS_MOVE[0] = False
+mv3 = T.deck_move_card("nc", 1, 10, mk, ps, target_board_id=pb)
+nk = mv3["karte_id"]
+assert mv3["art"].startswith("als Kopie") and fake_deck.CARDS[mk]["archived"] and fake_deck.CARDS[nk]["stackId"] == ps, mv3
+assert fake_deck.CARDS[nk]["_users"] == {"mia"} and fake_deck.CARDS[nk]["duedate"] == fake_deck.CARDS[mk]["duedate"]
+assert "Next Deck" in fake_deck.COMMENTS[nk][0]["message"]
+T.action_undo(mv3["log_id"]); assert nk not in fake_deck.CARDS and not fake_deck.CARDS[mk]["archived"]
+fake_deck.CROSS_MOVE[0] = True
+# Überblick über alle Boards
+import datetime as _dt
+soon = (_dt.datetime.now() + _dt.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M")
+late = (_dt.datetime.now() + _dt.timedelta(days=30)).strftime("%Y-%m-%dT%H:%M")
+c_soon = T.deck_create_card("nc", pb, ps, "Bald", due=soon)["karte"]["id"]
+c_late = T.deck_create_card("nc", pb, ps, "Später", due=late)["karte"]["id"]
+c_none = T.deck_create_card("nc", pb, ps, "Ohne Datum")["karte"]["id"]
+c_done = T.deck_create_card("nc", 1, 11, "Im Erledigt-Stapel", due=soon)["karte"]["id"]
+ov = T.deck_due_cards("nc", days=7, include_undated=True)
+ids = [r["id"] for r in ov["karten"]]
+assert ids == [mk, c_soon] and ov["ueberfaellig"] == 1 and ov["karten"][0]["ueberfaellig"], ov
+assert ov["karten"][1]["board"] == "Projekte 2027" and ov["karten"][1]["stapel"] == "Aktiv"
+assert [r["id"] for r in ov["ohne_faelligkeit"]["Projekte 2027"]] == [c_none], ov
+assert [r["id"] for r in T.deck_due_cards("nc", days=60, board_ids=[pb])["karten"]] == [c_soon, c_late]
+assert c_done in [r["id"] for r in T.deck_due_cards("nc", skip_stacks=[])["karten"]]
+assert T.deck_update_board("nc", pb, archived=True)["archiviert"] and T.deck_due_cards("nc")["karten"][0]["id"] == mk
+for k in (mk, c_soon, c_late, c_none, c_done):
+    del fake_deck.CARDS[k]
 for bad in (lambda: T.deck_boards("cloud"), lambda: T.deck_create_card("nurlesen", 1, 10, "x"), lambda: T.deck_card("nc", 1, 10, 999)):
     try:
         bad(); raise SystemExit("Deck-Schutz greift nicht")
@@ -1065,7 +1112,7 @@ try:
     assert r.status_code == 200 and r.json()["result"]["serverInfo"]["name"] == "mcp-hub", r.text
     assert "Daten Dritter" in r.json()["result"]["instructions"]
     names = [t["name"] for t in rpc("tools/list").json()["result"]["tools"]]
-    assert len(names) == 144 and "mail_send" in names and "heartbeat" in names and "family_plan" in names, names
+    assert len(names) == 149 and "mail_send" in names and "heartbeat" in names and "family_plan" in names, names
     r = rpc("tools/call", {"name": "list_services", "arguments": {}}).json()["result"]
     assert not r.get("isError") and "cloud" in r["content"][0]["text"], r
     r = rpc("tools/call", {"name": "calendar_events", "arguments": {"service": "cloud", "start": "2026-11-01", "end": "2027-01-01"}}).json()["result"]

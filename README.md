@@ -56,7 +56,7 @@ set-password NAME | reset-totp NAME | lock [NAME]`.
 | Art | Was Claude damit kann |
 |---|---|
 | Mailkonto (IMAP/SMTP) | Ordner, Suche, Lesen, Verschieben, Markieren, Ordner anlegen, Papierkorb, Entwürfe, Senden |
-| Nextcloud | Kalender, Kontakte, Deck-Boards und Dateien eines Kontos (ein Eintrag für alles; Dateien einzeln einschaltbar und auf einen Ordner beschränkbar) |
+| Nextcloud | Kalender, Kontakte, Deck-Boards und Dateien eines Kontos (ein Eintrag für alles; Dateien einzeln einschaltbar und auf einen Ordner beschränkbar). Deck: Boards und Labels anlegen, umbenennen, archivieren; Karten auch zwischen Boards verschieben; Überblick über fällige Karten aller Boards |
 | School Planner | Nextcloud-App (Häkchen am Nextcloud-Dienst): Kurse und Stunden lesen, Rückblick pro Kurs, Stunden mit Elementen und Lehrerhinweisen anlegen, ändern, verschieben, kopieren, Anhänge, Löschen nur nach Vorschau |
 | NextLedger | Nextcloud-App (Häkchen am Nextcloud-Dienst): Überblick, Kunden, Vorgänge, Rechnungen, Angebote, Buchungen lesen; Kunden, Vorgänge, Buchungen mit Beleg anlegen; Rechnung und Angebot nur nach Vorschau; PDF in die Nextcloud legen |
 | Kochbuch (Cookbook) | Nextcloud-App (Häkchen am Nextcloud-Dienst): Rezepte suchen und lesen, anlegen, aus dem Netz importieren, bereinigen (Zutaten, Schritte, Zeiten, Kategorien, Schlagworte), Kategorien umbenennen; Löschen nur nach Vorschau |
@@ -120,6 +120,8 @@ Einzelheiten anders verhalten. Deshalb beim ersten Dienst mit Lesen beginnen.
 - Blog: Plugins installieren oder löschen, Themes wechseln, Theme-Dateien (PHP/CSS) bearbeiten und Benutzer verwalten
   gehen bewusst nicht. Veröffentlichen lässt sich nicht zurücknehmen (Feeds und Benachrichtigungen sind raus).
 
+- Deck: Boards und Labels lassen sich nicht löschen (nur archivieren bzw. umbenennen). Lässt die Deck-Version
+  keinen Board-Wechsel zu, entsteht im Ziel eine Kopie, das Original wird archiviert; Anhänge wandern dabei nicht mit.
 - Serientermine: lesen, Titel/Ort/Beschreibung ändern und ganze Serie löschen geht; neu anlegen
   und Zeiten ändern noch nicht.
 - Mail-Anhänge werden aufgelistet, aber nicht geöffnet oder verschickt.

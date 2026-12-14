@@ -1,5 +1,6 @@
 """Nextcloud Deck über dessen REST-Schnittstelle."""
 import datetime as dt
+import re
 from zoneinfo import ZoneInfo
 
 import requests
@@ -24,6 +25,25 @@ def due_iso(value: str, tz: str):
     # Deck speichert die Uhrzeit so, wie sie in der Angabe steht, und liest sie später als UTC. Eine Angabe
     # mit +01:00 käme deshalb eine Stunde zu spät heraus. Also immer in UTC umrechnen und so senden.
     return d.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+def color(value: str) -> str:
+    """Farbe als sechsstelliger Hex-Wert ohne #, wie Deck sie erwartet."""
+    c = (value or "").strip().lstrip("#").lower()
+    if not re.fullmatch(r"[0-9a-f]{6}", c):
+        raise DeckError(f"Farbe bitte als Hex-Wert wie 0082c9 angeben, nicht '{value}'.")
+    return c
+
+
+def parse_due(value):
+    """Fälligkeit aus Deck als datetime mit Zeitzone, sonst None."""
+    if not value:
+        return None
+    try:
+        d = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)
 
 
 def show_due(value, tz: str) -> str:
@@ -102,17 +122,38 @@ class Deck:
             data["duedate"] = duedate
         return self.call("POST", f"/boards/{int(board_id)}/stacks/{int(stack_id)}/cards", data)
 
-    def put_card(self, board_id, stack_id, card_id, fields: dict) -> dict:
-        """fields überschreibt die vorhandenen Werte; alles andere bleibt, wie es ist."""
-        cur = self.card(board_id, stack_id, card_id)
-        # Deck setzt jedes weggelassene Feld zurück, deshalb geht immer der vollständige Stand mit.
+    @staticmethod
+    def card_data(cur: dict) -> dict:
+        """Vollständiger Stand einer Karte für PUT: Deck setzt jedes weggelassene Feld zurück."""
         data = {"title": cur.get("title", ""), "description": cur.get("description") or "", "type": cur.get("type") or "plain",
                 "owner": uid(cur.get("owner")), "order": cur.get("order", 999), "duedate": cur.get("duedate"),
                 "archived": bool(cur.get("archived")), "done": cur.get("done")}
         if "startdate" in cur:
             data["startdate"] = cur.get("startdate")
+        return data
+
+    def put_card(self, board_id, stack_id, card_id, fields: dict) -> dict:
+        """fields überschreibt die vorhandenen Werte; alles andere bleibt, wie es ist."""
+        data = self.card_data(self.card(board_id, stack_id, card_id))
         data.update(fields)
         return self.call("PUT", f"/boards/{int(board_id)}/stacks/{int(stack_id)}/cards/{int(card_id)}", data)
+
+    def transfer_card(self, board_id, stack_id, card_id, target_board_id, target_stack_id, order=0) -> bool:
+        """Versucht, eine Karte in ein ANDERES Board zu verschieben, und meldet, ob es geklappt hat.
+        Deck nimmt den Stapel aus der Adresse; je nach Version klappt das über das normale Ändern der Karte
+        oder über reorder. Beide Wege werden probiert und danach am Ziel-Board nachgeprüft."""
+        tb, ts, cid = int(target_board_id), int(target_stack_id), int(card_id)
+        data = self.card_data(self.card(board_id, stack_id, card_id))
+        data.update({"stackId": ts, "order": int(order)})
+        for method, path, body in (("PUT", f"/boards/{tb}/stacks/{ts}/cards/{cid}", data),
+                                   ("PUT", f"/boards/{tb}/stacks/{ts}/cards/{cid}/reorder", {"order": int(order), "stackId": ts})):
+            try:
+                self.call(method, path, body)
+            except DeckError:
+                pass
+            if self.find_stack(tb, cid) == ts:
+                return True
+        return False
 
     def move_card(self, board_id, stack_id, card_id, target_stack_id, order=0):
         """Deck liest den Stapel aus der Adresse, nicht aus den Daten: Der ZIEL-Stapel gehört deshalb in die
@@ -141,6 +182,24 @@ class Deck:
 
     def comment(self, card_id, text: str):
         return self.call("POST", f"/cards/{int(card_id)}/comments", {"message": text}, ocs=True)
+
+    def board(self, board_id) -> dict:
+        return self.call("GET", f"/boards/{int(board_id)}")
+
+    def create_board(self, title: str, color: str) -> dict:
+        return self.call("POST", "/boards", {"title": title, "color": color})
+
+    def update_board(self, board_id, fields: dict) -> dict:
+        cur = self.board(board_id)
+        data = {"title": cur.get("title", ""), "color": cur.get("color") or "0082c9", "archived": bool(cur.get("archived"))}
+        data.update(fields)
+        return self.call("PUT", f"/boards/{int(board_id)}", data)
+
+    def create_label(self, board_id, title: str, color: str) -> dict:
+        return self.call("POST", f"/boards/{int(board_id)}/labels", {"title": title, "color": color})
+
+    def update_label(self, board_id, label_id, title: str, color: str) -> dict:
+        return self.call("PUT", f"/boards/{int(board_id)}/labels/{int(label_id)}", {"title": title, "color": color})
 
     def create_stack(self, board_id, title: str) -> dict:
         return self.call("POST", f"/boards/{int(board_id)}/stacks", {"title": title, "order": 999})

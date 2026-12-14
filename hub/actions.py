@@ -435,9 +435,17 @@ def undo(log_id: int) -> str:
         if u["kind"] == "deck_put":
             d.put_card(u["board"], u["stack"], u["card"], u["fields"])
             text = "Karte auf den vorigen Stand zurückgesetzt."
+        elif u["kind"] == "deck_move" and u.get("target_board"):
+            if not d.transfer_card(u["board"], u["stack"], u["card"], u["target_board"], u["target"], u.get("order", 0)):
+                raise ActionError("Deck hat die Karte nicht zurück ins vorige Board verschoben.")
+            text = "Karte zurück ins vorige Board verschoben."
         elif u["kind"] == "deck_move":
             d.move_card(u["board"], u["stack"], u["card"], u["target"], u.get("order", 0))
             text = "Karte zurück in den vorigen Stapel verschoben."
+        elif u["kind"] == "deck_transfer_copy":
+            d.put_card(u["old_board"], u["old_stack"], u["old_card"], {"archived": False})
+            d.delete_card(u["board"], u["stack"], u["card"])
+            text = "Kopie entfernt, Original-Karte wieder aus dem Archiv geholt."
         else:
             d.delete_card(u["board"], u["stack"], u["card"])
             text = "Angelegte Karte wieder entfernt."

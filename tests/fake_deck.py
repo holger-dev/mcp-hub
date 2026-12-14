@@ -8,7 +8,14 @@ from urllib.parse import parse_qs, unquote, quote
 
 STACKS = {10: {"id": 10, "title": "Offen", "boardId": 1, "order": 0}, 11: {"id": 11, "title": "Erledigt", "boardId": 1, "order": 1}}
 CARDS, COMMENTS, NEXT = {}, {}, [100]
-LABELS = [{"id": 5, "title": "Wichtig"}]
+LABELS = [{"id": 5, "title": "Wichtig", "color": "ff0000"}]
+BOARDS = {1: {"id": 1, "title": "Next Deck", "owner": {"uid": "mia"}, "archived": False, "deletedAt": 0, "color": "0082c9",
+              "permissions": {"PERMISSION_EDIT": True}, "labels": LABELS}}
+CROSS_MOVE = [True]          # False: Deck lässt keinen Board-Wechsel zu (dann greift die Kopie)
+
+
+def all_labels():
+    return [l for b in BOARDS.values() for l in b["labels"]]
 API = "/index.php/apps/deck/api/v1.0"
 FILES = {"/notiz.txt": b"Hallo aus der Cloud", "/Dokumente/Vertrag 2026.txt": b"Vertragstext", "/Claude/intern.txt": b"nur hier"}
 DIRS = {"/", "/Dokumente", "/Claude"}
@@ -35,7 +42,7 @@ def as_deck_stores(value):
 
 
 def view(c):
-    return dict({k: v for k, v in c.items() if not k.startswith("_")}, labels=[l for l in LABELS if l["id"] in c["_labels"]],
+    return dict({k: v for k, v in c.items() if not k.startswith("_")}, labels=[l for l in all_labels() if l["id"] in c["_labels"]],
                 assignedUsers=[{"participant": {"uid": u}} for u in c["_users"]], commentsCount=len(COMMENTS.get(c["id"], [])))
 
 
@@ -149,15 +156,42 @@ class H(BaseHTTPRequestHandler):
             return self.out(200, {"ocs": {"meta": {"status": "ok"}, "data": COMMENTS.get(cid, [])}})
         p = p[len(API):]
         if p == "/boards" and m == "GET":
-            return self.out(200, [{"id": 1, "title": "Next Deck", "owner": {"uid": "mia"}, "archived": False, "deletedAt": 0,
-                                   "permissions": {"PERMISSION_EDIT": True}, "labels": LABELS}])
-        if p == "/boards/1/stacks" and m == "GET":
-            return self.out(200, [dict(s, cards=[view(c) for c in CARDS.values() if c["stackId"] == s["id"]]) for s in STACKS.values()])
-        if p == "/boards/1/stacks" and m == "POST":
+            return self.out(200, list(BOARDS.values()))
+        if p == "/boards" and m == "POST":
             NEXT[0] += 1
-            STACKS[NEXT[0]] = {"id": NEXT[0], "title": body["title"], "boardId": 1, "order": body.get("order", 0)}
+            BOARDS[NEXT[0]] = {"id": NEXT[0], "title": body["title"], "owner": {"uid": "mia"}, "archived": False, "deletedAt": 0,
+                               "color": body["color"], "permissions": {"PERMISSION_EDIT": True}, "labels": []}
+            return self.out(200, BOARDS[NEXT[0]])
+        mb = re.fullmatch(r"/boards/(\d+)(/.*)?", p)
+        if not mb or int(mb[1]) not in BOARDS:
+            return self.out(404, {"message": "nope"})
+        bid, rest, board = int(mb[1]), mb[2] or "", BOARDS[int(mb[1])]
+        if rest == "" and m == "GET":
+            return self.out(200, board)
+        if rest == "" and m == "PUT":
+            if not body.get("title") or not body.get("color") or "archived" not in body:
+                return self.out(400, {"message": "title, color and archived required"})
+            board.update({k: body[k] for k in ("title", "color", "archived")})
+            return self.out(200, board)
+        ml = re.fullmatch(r"/labels(?:/(\d+))?", rest)
+        if ml and m == "POST" and not ml[1]:
+            NEXT[0] += 1
+            board["labels"].append({"id": NEXT[0], "title": body["title"], "color": body["color"]})
+            return self.out(200, board["labels"][-1])
+        if ml and m == "PUT" and ml[1]:
+            lab = next((l for l in board["labels"] if l["id"] == int(ml[1])), None)
+            if not lab:
+                return self.out(404, {"message": "nope"})
+            lab.update(title=body["title"], color=body["color"])
+            return self.out(200, lab)
+        if rest == "/stacks" and m == "GET":
+            return self.out(200, [dict(s, cards=[view(c) for c in CARDS.values() if c["stackId"] == s["id"]])
+                                  for s in STACKS.values() if s["boardId"] == bid])
+        if rest == "/stacks" and m == "POST":
+            NEXT[0] += 1
+            STACKS[NEXT[0]] = {"id": NEXT[0], "title": body["title"], "boardId": bid, "order": body.get("order", 0)}
             return self.out(200, STACKS[NEXT[0]])
-        mm = re.fullmatch(r"/boards/1/stacks/(\d+)/cards(?:/(\d+))?(?:/(\w+))?", p)
+        mm = re.fullmatch(r"/stacks/(\d+)/cards(?:/(\d+))?(?:/(\w+))?", rest)
         if not mm or int(mm[1]) not in STACKS:
             return self.out(404, {"message": "nope"})
         sid, cid, action = int(mm[1]), int(mm[2]) if mm[2] else None, mm[3]
@@ -168,8 +202,13 @@ class H(BaseHTTPRequestHandler):
                               "archived": False, "done": None, "_labels": set(), "_users": set()}
             return self.out(200, {k: v for k, v in CARDS[NEXT[0]].items() if not k.startswith("_")})
         c = CARDS.get(cid)
-        if not c or (c["stackId"] != sid and action != "reorder"):
+        moving = c is not None and c["stackId"] != sid and m == "PUT" and action in (None, "reorder")
+        if not c or (c["stackId"] != sid and not moving):
             return self.out(404, {"message": "nope"})
+        if moving and STACKS[c["stackId"]]["boardId"] != STACKS[sid]["boardId"] and not CROSS_MOVE[0]:
+            return self.out(400, {"message": "cannot move card to another board"})
+        if moving and action is None:
+            c["stackId"] = sid                                  # Stapel aus der Adresse
         if m == "GET":
             return self.out(200, {k: v for k, v in view(c).items() if not k.startswith("_")})
         if m == "DELETE":

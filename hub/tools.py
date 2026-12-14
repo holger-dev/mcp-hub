@@ -679,7 +679,8 @@ def deck_boards(service: str) -> str:
         perms = b.get("permissions") or {}
         out.append({"id": b.get("id"), "titel": b.get("title"), "besitzer": deck.uid(b.get("owner")),
                     "darf_bearbeiten": bool(perms.get("PERMISSION_EDIT", True)),
-                    "labels": [{"id": l.get("id"), "titel": l.get("title")} for l in b.get("labels") or []]})
+                    "farbe": b.get("color"),
+                    "labels": [{"id": l.get("id"), "titel": l.get("title"), "farbe": l.get("color")} for l in b.get("labels") or []]})
     note(f"{len(out)} Boards")
     return {"boards": out}
 
@@ -773,12 +774,72 @@ def deck_update_card(service: str, board_id: int, stack_id: int, card_id: int, t
     return {"status": "geändert", "karte": after, "hinweis": hint}
 
 
+def _relabel(d, card_id: int, board_id: int, stack_id: int, old_labels: list, target_board_id: int,
+             detach: bool = True) -> list:
+    """Labels gehören in Deck zum Board. Nach dem Wechsel: fremde Labels lösen, gleichnamige im Ziel setzen."""
+    target = {(l.get("title") or "").strip().lower(): l for l in d.board(target_board_id).get("labels") or []}
+    own = {l.get("id") for l in target.values()}
+    kept = []
+    for l in old_labels:
+        if detach and l.get("id") not in own:
+            try:
+                d.card_link(board_id, stack_id, card_id, "removeLabel", "labelId", int(l["id"]))
+            except deck.DeckError:
+                pass
+        hit = target.get((l.get("title") or "").strip().lower())
+        if hit:
+            try:
+                d.card_link(board_id, stack_id, card_id, "assignLabel", "labelId", int(hit["id"]))
+                kept.append(hit.get("title"))
+            except deck.DeckError:
+                pass
+    return kept
+
+
 @tool()
 def deck_move_card(service: str, board_id: int, stack_id: int, card_id: int, target_stack_id: int,
-                   position: int = 0) -> str:
-    """Verschiebt eine Karte in einen anderen Stapel desselben Boards (position 0 = ganz oben)."""
+                   position: int = 0, target_board_id: int | None = None) -> str:
+    """Verschiebt eine Karte in einen anderen Stapel (position 0 = ganz oben). Mit target_board_id auch in ein
+    anderes Board: Labels werden dort über den gleichen Namen übernommen, sonst gelöst. Lässt Deck den
+    Board-Wechsel nicht zu, entsteht im Ziel eine Kopie (Titel, Beschreibung, Fälligkeit, Zuweisungen,
+    Erledigt-Status, Verweis als Kommentar) und das Original wird archiviert."""
     svc, d, tz = deckc(service, "organize")
     cur = d.card(board_id, stack_id, card_id)
+    if target_board_id and int(target_board_id) != int(board_id):
+        tb = int(target_board_id)
+        src_title = next((b.get("title") for b in d.boards() if b.get("id") == int(board_id)), str(board_id))
+        old_labels = cur.get("labels") or []
+        if d.transfer_card(board_id, stack_id, card_id, tb, target_stack_id, position):
+            kept = _relabel(d, card_id, tb, target_stack_id, old_labels, tb)
+            note(f"Karte '{(cur.get('title') or '')[:60]}' in Board {tb} verschoben",
+                 {"kind": "deck_move", "service": svc.name, "board": tb, "stack": target_stack_id, "card": card_id,
+                  "target": stack_id, "target_board": int(board_id), "order": cur.get("order", 0)})
+            return {"status": "verschoben", "art": "in anderes Board verschoben", "karte_id": card_id,
+                    "board_id": tb, "stapel_id": target_stack_id, "labels_uebernommen": kept}
+        new = d.create_card(tb, target_stack_id, cur.get("title", ""), cur.get("description") or "", cur.get("duedate"))
+        nid = new["id"]
+        users = [deck.uid(a.get("participant") if isinstance(a, dict) and "participant" in a else a)
+                 for a in cur.get("assignedUsers") or []]
+        missing = []
+        for user in users:
+            try:
+                d.card_link(tb, target_stack_id, nid, "assignUser", "userId", user)
+            except deck.DeckError:
+                missing.append(user)
+        kept = _relabel(d, nid, tb, target_stack_id, old_labels, tb, detach=False)
+        if cur.get("done"):
+            d.put_card(tb, target_stack_id, nid, {"done": cur.get("done")})
+        try:
+            d.comment(nid, f"Verschoben aus Board „{src_title}“ (dort Karte #{card_id}, archiviert).")
+        except deck.DeckError:
+            pass
+        d.put_card(board_id, stack_id, card_id, {"archived": True})
+        note(f"Karte '{(cur.get('title') or '')[:60]}' nach Board {tb} kopiert, Original archiviert",
+             {"kind": "deck_transfer_copy", "service": svc.name, "board": tb, "stack": target_stack_id, "card": nid,
+              "old_board": int(board_id), "old_stack": stack_id, "old_card": card_id})
+        return {"status": "verschoben", "art": "als Kopie angelegt, Original archiviert", "karte_id": nid,
+                "board_id": tb, "stapel_id": target_stack_id, "labels_uebernommen": kept,
+                "hinweis": ("Nicht zuweisbar im Ziel-Board: " + ", ".join(missing)) if missing else ""}
     d.move_card(board_id, stack_id, card_id, target_stack_id, position)
     note(f"Karte '{(cur.get('title') or '')[:60]}' in Stapel {target_stack_id} verschoben",
          {"kind": "deck_move", "service": svc.name, "board": board_id, "stack": target_stack_id, "card": card_id,
@@ -802,6 +863,117 @@ def deck_create_stack(service: str, board_id: int, title: str) -> str:
     st = d.create_stack(board_id, title)
     note(f"Stapel '{title[:60]}' angelegt")
     return {"status": "angelegt", "stapel_id": st.get("id"), "titel": st.get("title")}
+
+
+@tool()
+def deck_create_board(service: str, title: str, color: str = "0082c9") -> str:
+    """Legt ein neues Deck-Board an (color als Hex-Wert ohne #, z. B. 0082c9). Stapel danach mit
+    deck_create_stack, Labels mit deck_create_label."""
+    svc, d, tz = deckc(service, "organize")
+    b = d.create_board(title, deck.color(color))
+    note(f"Board '{title[:60]}' angelegt")
+    return {"status": "angelegt", "board_id": b.get("id"), "titel": b.get("title"),
+            "labels": [{"id": l.get("id"), "titel": l.get("title")} for l in b.get("labels") or []]}
+
+
+@tool()
+def deck_update_board(service: str, board_id: int, title: str | None = None, color: str | None = None,
+                      archived: bool | None = None) -> str:
+    """Benennt ein Board um, ändert seine Farbe oder archiviert es (archived=true) bzw. holt es zurück."""
+    svc, d, tz = deckc(service, "organize")
+    cur = d.board(board_id)
+    fields = {}
+    if title is not None:
+        fields["title"] = title
+    if color is not None:
+        fields["color"] = deck.color(color)
+    if archived is not None:
+        fields["archived"] = bool(archived)
+    if not fields:
+        raise ToolFail("Nichts zu ändern: title, color oder archived angeben.")
+    b = d.update_board(board_id, fields)
+    note(f"Board '{(cur.get('title') or '')[:60]}' geändert")
+    return {"status": "geändert", "board_id": board_id, "titel": (b or {}).get("title", fields.get("title")),
+            "archiviert": bool((b or {}).get("archived", fields.get("archived")))}
+
+
+@tool()
+def deck_create_label(service: str, board_id: int, title: str, color: str = "31cc7c") -> str:
+    """Legt ein Label in einem Board an (Labels gelten je Board; color als Hex-Wert ohne #). Gibt es dort
+    schon ein Label mit diesem Namen, wird es nur zurückgegeben."""
+    svc, d, tz = deckc(service, "organize")
+    for l in d.board(board_id).get("labels") or []:
+        if (l.get("title") or "").strip().lower() == title.strip().lower():
+            return {"status": "vorhanden", "label_id": l.get("id"), "titel": l.get("title"), "farbe": l.get("color")}
+    l = d.create_label(board_id, title.strip(), deck.color(color))
+    note(f"Label '{title[:40]}' in Board {board_id} angelegt")
+    return {"status": "angelegt", "label_id": l.get("id"), "titel": l.get("title"), "farbe": l.get("color")}
+
+
+@tool()
+def deck_update_label(service: str, board_id: int, label_id: int, title: str | None = None,
+                      color: str | None = None) -> str:
+    """Benennt ein Label um oder ändert seine Farbe."""
+    svc, d, tz = deckc(service, "organize")
+    cur = next((l for l in d.board(board_id).get("labels") or [] if l.get("id") == int(label_id)), None)
+    if not cur:
+        raise ToolFail(f"Label {label_id} gibt es in Board {board_id} nicht.")
+    l = d.update_label(board_id, label_id, title if title is not None else cur.get("title"),
+                       deck.color(color) if color is not None else cur.get("color"))
+    note(f"Label {label_id} geändert")
+    return {"status": "geändert", "label_id": label_id, "titel": (l or {}).get("title"), "farbe": (l or {}).get("color")}
+
+
+@tool(read_only=True)
+def deck_due_cards(service: str, days: int = 7, board_ids: list[int] | None = None, include_undated: bool = False,
+                   skip_stacks: list[str] | None = None) -> str:
+    """Überblick über alle Boards (oder nur board_ids): offene Karten, die überfällig sind oder in den nächsten
+    `days` Tagen fällig werden, nach Fälligkeit sortiert, mit Board und Stapel. Erledigte und archivierte Karten
+    zählen nicht, ebenso Karten in Stapeln mit den Namen aus skip_stacks (Standard: Erledigt, Done).
+    include_undated listet zusätzlich offene Karten ohne Fälligkeit je Board."""
+    import datetime as _dt
+    from zoneinfo import ZoneInfo
+    svc, d, tz = deckc(service, "read")
+    skip = {x.strip().lower() for x in (skip_stacks if skip_stacks is not None else ["Erledigt", "Done"])}
+    now = _dt.datetime.now(_dt.timezone.utc)
+    until = now + _dt.timedelta(days=max(0, int(days)))
+    wanted = {int(b) for b in board_ids or []}
+    due, undated, problems = [], {}, []
+    for b in d.boards():
+        if b.get("archived") or (wanted and b.get("id") not in wanted):
+            continue
+        try:
+            stacks = d.stacks(b["id"])
+        except deck.DeckError as e:
+            problems.append(f"{b.get('title')}: {e}")
+            continue
+        for st in stacks:
+            if (st.get("title") or "").strip().lower() in skip:
+                continue
+            for c in st.get("cards") or []:
+                if c.get("archived") or c.get("done"):
+                    continue
+                when = deck.parse_due(c.get("duedate"))
+                base = deck.card_summary(c, tz)
+                row = {"board_id": b.get("id"), "board": b.get("title"), "stapel_id": st.get("id"), "stapel": st.get("title"),
+                       "id": base["id"], "titel": base["titel"], "faellig": base["faellig"], "zugewiesen": base["zugewiesen"],
+                       "labels": [l["titel"] for l in base["labels"]]}
+                if when is None:
+                    if include_undated:
+                        undated.setdefault(b.get("title"), []).append({k: row[k] for k in ("board_id", "stapel_id", "id", "titel", "stapel")})
+                elif when <= until:
+                    row["ueberfaellig"] = when < now
+                    row["_t"] = when
+                    due.append(row)
+    due.sort(key=lambda r: r.pop("_t"))
+    note(f"{len(due)} fällige Karten über {len(wanted) or 'alle'} Boards")
+    out = {"stand": now.astimezone(ZoneInfo(tz)).strftime("%Y-%m-%dT%H:%M"), "bis": until.astimezone(ZoneInfo(tz)).strftime("%Y-%m-%dT%H:%M"),
+           "ueberfaellig": sum(1 for r in due if r["ueberfaellig"]), "karten": due}
+    if include_undated:
+        out["ohne_faelligkeit"] = undated
+    if problems:
+        out["probleme"] = problems
+    return out
 
 
 @tool(destructive=True)
