@@ -12,7 +12,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
-from . import actions, blog, config, crypto, dav, db, deck, files, kuma, mail, ncapps, oauth, osticket, wiki
+from . import actions, blog, config, crypto, dav, db, deck, files, gitlab, kuma, mail, ncapps, oauth, osticket, wiki
 from .tools import mcp
 
 HERE = os.path.dirname(__file__)
@@ -254,6 +254,11 @@ def read_service_form(form, kind: str, old: dict = None) -> tuple:
         if not base.startswith("https://"):
             raise ValueError("Die Blog-Adresse muss mit https:// beginnen.")
         cfg.update(base_url=base, site_admin=form.get("site_admin") == "1")
+    elif kind == "gitlab":
+        base = re.sub(r"/(api/v4|-/.*|users/.*)$", "", g("base_url").rstrip("/"))
+        if not base.startswith("https://"):
+            raise ValueError("Die GitLab-Adresse muss mit https:// beginnen.")
+        cfg.update(base_url=base, username="token", timezone=g("timezone") or cfg.get("timezone") or config.DEFAULT_TZ)
     elif kind == "kuma":
         base = re.sub(r"/(api|dashboard)(/.*)?$", "", g("base_url").rstrip("/"))
         if not base.startswith("https://"):
@@ -309,6 +314,20 @@ def run_test(kind: str, cfg: dict, password: str) -> str:
         return f"{kuma.Kuma(cfg['base_url']).reachable()}, Lebenszeichen: {', '.join(cfg['names'])}"
     if kind == "mail":
         return mail.test(cfg, password)
+    if kind == "gitlab":
+        gl = gitlab.GitLab(cfg["base_url"], password, cfg.get("timezone") or config.DEFAULT_TZ)
+        me = gl.me()
+        if me.get("is_admin"):
+            raise ValueError("Der Token gehört einem Admin der GitLab-Instanz. Bitte einen eigenen normalen User "
+                             "(z. B. claude-hub, kein Admin) mit eigenem Token verwenden.")
+        tok = gl.token_info()
+        if tok and "api" not in (tok.get("scopes") or []):
+            raise ValueError("Der Token braucht den Scope 'api' (read_api reicht nicht zum Anlegen und Ändern).")
+        cfg["login"] = me.get("username")
+        n = len(gl.projects())
+        exp = tok.get("expires_at") if tok else None
+        return (f"Verbindung ok: angemeldet als {me.get('username')}, {n} Projekte sichtbar"
+                + (f", Token läuft ab am {exp}" if exp else ", Token ohne Ablaufdatum (besser eins setzen)" if tok else ""))
     if kind == "wordpress":
         b = blog.Blog(cfg["base_url"], cfg["username"], password)
         me = b.me()
@@ -380,7 +399,7 @@ def run_test(kind: str, cfg: dict, password: str) -> str:
 @page("/services/new", ("GET", "POST"))
 async def service_new(request, form):
     kind = request.query_params.get("kind", "mail")
-    if kind not in ("mail", "dav", "bookstack", "osticket", "kuma", "wordpress"):
+    if kind not in ("mail", "dav", "bookstack", "osticket", "kuma", "wordpress", "gitlab"):
         kind = "mail"
     if form is None:
         preset = request.query_params.get("preset", "custom")
@@ -391,7 +410,7 @@ async def service_new(request, form):
         password = str(form.get("password", ""))
         if not password:
             raise ValueError("Token-Secret fehlt." if kind == "bookstack" else "API-Key fehlt." if kind == "osticket"
-                             else "Push-Tokens fehlen." if kind == "kuma" else "Anwendungspasswort fehlt." if kind == "wordpress"
+                             else "Push-Tokens fehlen." if kind == "kuma" else "Anwendungspasswort fehlt." if kind == "wordpress" else "Token fehlt." if kind == "gitlab"
                              else "Passwort fehlt.")
         label = str(form.get("label", "")).strip() or cfg["username"]
         name = slug(str(form.get("name", "")) or label)

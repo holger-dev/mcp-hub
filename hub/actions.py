@@ -2,7 +2,7 @@
 import json
 import time
 
-from . import blog, config, crypto, db, dav, deck, files, mail, ncapps, osticket, wiki
+from . import blog, config, crypto, db, dav, deck, files, gitlab, mail, ncapps, osticket, wiki
 
 
 class ActionError(Exception):
@@ -223,6 +223,12 @@ def _deck_delete(svc, p):
             "sich in der Deck-Oberfläche über die gelöschten Elemente des Boards."}, None
 
 
+def gitlab_client(svc) -> gitlab.GitLab:
+    if svc.kind != "gitlab":
+        raise ActionError(f"Der Dienst '{svc.name}' ist kein GitLab-Zugang.")
+    return gitlab.GitLab(svc.cfg["base_url"], svc.password, svc.cfg.get("timezone") or config.DEFAULT_TZ)
+
+
 def blog_client(svc) -> blog.Blog:
     if svc.kind != "wordpress":
         raise ActionError(f"Der Dienst '{svc.name}' ist kein WordPress-Blog.")
@@ -386,6 +392,14 @@ def undo(log_id: int) -> str:
         db.x("UPDATE audit SET undone=1 WHERE id=?", (log_id,))
         db.audit("undo", svc.name, f"Rückgängig #{log_id}: {text}")
         return text
+    if u["kind"] == "gitlab_restore":
+        g = gitlab_client(svc)
+        for step in u["steps"]:
+            g.call(step["method"], step["path"], step.get("data"))
+        gitlab.forget((db.uid(), svc.name), u.get("project"))
+        db.x("UPDATE audit SET undone=1 WHERE id=?", (log_id,))
+        db.audit("undo", svc.name, f"Rückgängig #{log_id}: {u['text']}")
+        return u["text"]
     if u["kind"] == "blog_restore":
         b = blog_client(svc)
         for step in u["steps"]:

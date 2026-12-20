@@ -62,6 +62,7 @@ set-password NAME | reset-totp NAME | lock [NAME]`.
 | Kochbuch (Cookbook) | Nextcloud-App (Häkchen am Nextcloud-Dienst): Rezepte suchen und lesen, anlegen, aus dem Netz importieren, bereinigen (Zutaten, Schritte, Zeiten, Kategorien, Schlagworte), Kategorien umbenennen; Löschen nur nach Vorschau |
 | Familytable | Nextcloud-App (Häkchen am Nextcloud-Dienst): Wochenplan, Vorschläge und Abstimmungen, Festlegen (auch „Spitzenreiter übernehmen“), Rückblick, Einstellungen, Einkaufsliste mit Abgleich zum Plan |
 | WordPress-Blog | REST-Schnittstelle mit Anwendungspasswort. Beiträge und Seiten lesen, als Entwurf aus Markdown anlegen und ändern, veröffentlichen oder planen; Kommentare moderieren und beantworten; Kategorien anlegen; Bilder aus Nextcloud oder Mailanhang hochladen und beschriften. Mit „Website verwalten“ (Rolle Administrator): Einstellungen, Menüs und Navigation, Vorlagen und Stile (Block-Themes), Widgets, Plugins ein-/ausschalten. Alles öffentlich Sichtbare nur nach Vorschau und mit Rückgängig |
+| GitLab | REST-Schnittstelle (api/v4) mit dem Personal Access Token eines eigenen Users (kein Admin). Sichtbar sind nur Projekte, in denen dieser User Mitglied ist, archivierte nie. Projekte, Meilensteine mit Fortschritt, Issues, Labels und Kommentare lesen; Meilensteine und Issues anlegen, ändern, schließen und wieder öffnen; Issues kommentieren; Labels anlegen. `gitlab_overview` liefert das Gesamtbild fürs Projekt-Cockpit in einem Aufruf (60 Sekunden zwischengespeichert). Nichts wird gelöscht |
 | BookStack-Wiki | Suchen, Bücher und Seiten lesen, Seiten und Kapitel anlegen, Seiten ändern (Anmeldung per API-Token) |
 | osTicket | Tickets auflisten, suchen und lesen (mit Verlauf und Anhängen), interne Notizen, Status ändern, zuweisen, Ticket anlegen; Antworten an Nutzer nur nach Vorschau. Braucht das Plugin „Hub API“ aus `osticket-plugin/` in osTicket |
 | Kuma-Lebenszeichen | Werkzeug `heartbeat(name, status, msg)` meldet an Uptime-Kuma-Push-Monitore, ob eine geplante Aufgabe gelaufen ist (`up`) oder gescheitert (`down` mit kurzer Meldung). Im Dienst stehen die Kuma-Adresse und je Zeile `name=token`; die Tokens bleiben verschlüsselt im Hub. Recht „Organisieren“ = Lebenszeichen senden |
@@ -103,20 +104,24 @@ docker compose exec hub python -m hub.cli reset-totp
 Sicherung: `.env` und `data/hub.sqlite3`. Ohne `HUB_MASTER_KEY` aus `.env` sind die
 gespeicherten Zugangsdaten nicht wiederherstellbar.
 
-Entwicklung, Tests und Veröffentlichung neuer Versionen: siehe [docs/ENTWICKLUNG.md](docs/ENTWICKLUNG.md).
+Entwicklung, Tests und Veröffentlichung neuer Versionen: siehe [docs/ENTWICKLUNG.md](docs/ENTWICKLUNG.md),
+was sich je Version geändert hat: [CHANGELOG.md](CHANGELOG.md).
 
 ## Stand der Prüfung
 
 `python tests/test_kuma.py` prüft das Werkzeug `heartbeat` gegen einen Test-Kuma.
 `python tests/test_accounts.py` prüft die Trennung der Konten und den Umstieg von 2.x.
 `python tests/test_all.py` prüft Parser, alle Mail-, Kalender- und Kontaktwerkzeuge gegen
-eingebaute Test-Server, dazu Deck, Dateien, Wiki, osTicket und die Nextcloud-Apps School Planner,
+eingebaute Test-Server, dazu Deck, Dateien, Wiki, osTicket, WordPress, GitLab und die Nextcloud-Apps School Planner,
 NextLedger, Kochbuch und Familytable, sowie Login, OAuth, MCP-Endpunkt, Token-Wechsel und Notschalter.
 Nicht geprüft sind echte Server: IServ, Nextcloud, iCloud und der SMTP-Versand können sich in
 Einzelheiten anders verhalten. Deshalb beim ersten Dienst mit Lesen beginnen.
 
 ## Grenzen dieser Version
 
+- GitLab: Code, Branches, Merge Requests, Pipelines, CI-Variablen, Projekteinstellungen und Mitglieder fasst der Hub
+  nicht an, und er löscht nichts. Darum lassen sich Kommentare und neue Labels nicht zurücknehmen; angelegte
+  Meilensteine und Issues werden beim Rückgängigmachen geschlossen.
 - Blog: Plugins installieren oder löschen, Themes wechseln, Theme-Dateien (PHP/CSS) bearbeiten und Benutzer verwalten
   gehen bewusst nicht. Veröffentlichen lässt sich nicht zurücknehmen (Feeds und Benachrichtigungen sind raus).
 

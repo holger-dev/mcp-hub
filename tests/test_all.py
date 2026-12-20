@@ -920,7 +920,134 @@ for bad in (lambda: T.wiki_books("ghbwiki"), lambda: T.wiki_books("cloud"), lamb
         pass
 assert [d for d in T.list_services()["dienste"] if d["service"] == "ghbwiki"][0]["art"] == "wiki"
 db.x("DELETE FROM services WHERE name='ghbwiki'")
-print("Kalender, Kontakte, Deck, Dateien, School Planner, NextLedger, Kochbuch, Familytable, Blog, osTicket, Wiki, Freigabe, Rückgängig, Rechte: ok")
+
+# ---------- GitLab gegen Test-Server ----------
+import fake_gitlab as FG
+from hub import gitlab as _gl
+FG.start(8771)
+GLB = "http://127.0.0.1:8771"
+db.x("INSERT INTO services(user_id,name,label,kind,config,secret,p_read,p_organize,p_draft,p_send,created) VALUES(1,?,?,?,?,?,1,1,0,0,?)",
+     ("gitlab", "GitLab Muster", "gitlab", json.dumps({"username": "token", "base_url": GLB, "login": "claude-hub"}), crypto.enc(FG.TOKEN), time.time()))
+db.x("INSERT INTO services(user_id,name,label,kind,config,secret,p_read,p_organize,p_draft,p_send,created) VALUES(1,?,?,?,?,?,1,0,0,0,?)",
+     ("gitlesen", "GitLab lesen", "gitlab", json.dumps({"username": "token", "base_url": GLB}), crypto.enc(FG.TOKEN), time.time()))
+ls_ = [d for d in T.list_services()["dienste"] if d["service"] == "gitlab"][0]
+assert ls_["art"] == "gitlab" and ls_["rechte"] == ["read", "organize"] and ls_["benutzer"] == "claude-hub", ls_
+# Sichtbar: nur Mitgliedschaften, keine archivierten, zuletzt aktive zuerst
+gp = T.gitlab_projects("gitlab")["projekte"]
+assert [x["pfad"] for x in gp] == ["holger/knipskarte", "holger/nextcook"] and gp[0]["offene_issues"] == 6, gp
+assert gp[0]["letzte_aktivitaet"] == "2026-12-19T22:14:03+01:00"
+assert [x["pfad"] for x in T.gitlab_projects("gitlab", suche="cook")["projekte"]] == ["holger/nextcook"]
+for bad in ("holger/alt", "holger/geheim", 15, "fremd/projekt"):
+    try:
+        T.gitlab_create_issue("gitlab", bad, "x"); raise SystemExit("Projekt außerhalb der Sichtbarkeit angenommen")
+    except tools.ToolError as e:
+        assert "nicht sichtbar" in str(e), e
+# Meilensteine mit Zählung aus issues_statistics
+ms_ = T.gitlab_milestones("gitlab", "holger/knipskarte")["meilensteine"]
+assert [(m["titel"], m["issues_gesamt"], m["issues_erledigt"]) for m in ms_] == [("Beta im TestFlight", 5, 2), ("Release", 1, 0)], ms_
+assert ms_[0]["url"].endswith("/-/milestones/2") and ms_[0]["status"] == "aktiv"
+assert [m["titel"] for m in T.gitlab_milestones("gitlab", 12, status="alle")["meilensteine"]] == ["Prototyp", "Beta im TestFlight", "Release"]
+# Issues: Filter, Paginierung über x-next-page, Labels nur vorhandene
+assert len(T.gitlab_issues("gitlab", "holger/knipskarte", status="alle", limit=500)["issues"]) == 20
+assert sorted(i["iid"] for i in T.gitlab_issues("gitlab", "holger/knipskarte", meilenstein_id="keiner")["issues"]) == [46, 47]
+assert sorted(i["iid"] for i in T.gitlab_issues("gitlab", "holger/knipskarte", meilenstein_id=5, labels=["Feature"])["issues"]) == [40, 42]
+assert [i["iid"] for i in T.gitlab_issues("gitlab", "holger/knipskarte", suche="apple")["issues"]] == [42]
+try:
+    T.gitlab_issues("gitlab", "holger/knipskarte", labels=["gibtsnicht"]); raise SystemExit("Unbekanntes Label durchgelassen")
+except tools.ToolError as e:
+    assert "Vorhanden: bug, feature" in str(e), e
+gi = T.gitlab_issue("gitlab", "holger/knipskarte", 42)
+assert gi["beschreibung"] == "Text 42" and [k["text"] for k in gi["kommentare"]] == ["Bitte mit Sign in with Apple"] and gi["meilenstein"] == "Beta im TestFlight"
+assert [l["name"] for l in T.gitlab_labels("gitlab", 12)["labels"]] == ["feature", "bug"]
+# Überblick fürs Cockpit: genau das Schema der Spezifikation
+FG.RATE_LIMIT_ONCE[0] = True                                                     # 429 wird einmal wiederholt
+ov = T.gitlab_overview("gitlab", issues_je_meilenstein=2)
+assert FG.HITS["429"] == 1 and ov["fehler"] == [] and set(ov) == {"stand", "projekte", "fehler"}
+k = ov["projekte"][0]
+assert set(k) == {"id", "pfad", "name", "url", "letzte_aktivitaet", "offene_issues", "ohne_meilenstein", "meilensteine"}
+assert (k["pfad"], k["offene_issues"], k["ohne_meilenstein"]) == ("holger/knipskarte", 6, 2) and ov["projekte"][1]["meilensteine"] == []
+b_ = k["meilensteine"][0]
+assert set(b_) == {"id", "iid", "titel", "beschreibung", "start", "faellig", "url", "issues_gesamt", "issues_erledigt", "offene"}
+assert (b_["titel"], b_["issues_gesamt"], b_["issues_erledigt"]) == ("Beta im TestFlight", 5, 2) and k["meilensteine"][1]["faellig"] is None
+assert [o["iid"] for o in b_["offene"]] == [40, 41] and set(b_["offene"][0]) == {"iid", "titel", "labels", "faellig", "url"}   # fällig zuerst, dann iid
+hits = FG.HITS["statistics"]
+T.gitlab_overview("gitlab", issues_je_meilenstein=2); assert FG.HITS["statistics"] == hits                    # 60 s Zwischenspeicher
+assert [x["pfad"] for x in T.gitlab_overview("gitlab", projekte=["holger/nextcook"])["projekte"]] == ["holger/nextcook"]
+FG.FAIL.add(13); _gl.forget((1, "gitlab"))
+ovf = T.gitlab_overview("gitlab")
+assert [x["pfad"] for x in ovf["projekte"]] == ["holger/knipskarte"] and ovf["fehler"][0]["pfad"] == "holger/nextcook" and "upstream_error" in ovf["fehler"][0]["meldung"]
+FG.FAIL.clear()
+# Meilenstein anlegen, ändern, schließen, öffnen; Rückgängig
+cm = T.gitlab_create_milestone("gitlab", "holger/knipskarte", "Public Release", "Store", faellig="2027-03-01")
+assert cm["titel"] == "Public Release" and cm["faellig"] == "2027-03-01" and cm["url"].startswith("https://git.example.de/holger/knipskarte/-/milestones/")
+assert "Public Release" in [m["titel"] for m in T.gitlab_overview("gitlab", issues_je_meilenstein=2)["projekte"][0]["meilensteine"]]  # Cache sofort geleert
+um = T.gitlab_update_milestone("gitlab", 12, cm["id"], titel="Release 1.0", faellig="", aktion="schliessen")
+assert FG.MILESTONES[cm["id"]]["title"] == "Release 1.0" and FG.MILESTONES[cm["id"]]["due_date"] is None and FG.MILESTONES[cm["id"]]["state"] == "closed"
+T.action_undo(um["log_id"])
+assert FG.MILESTONES[cm["id"]]["title"] == "Public Release" and FG.MILESTONES[cm["id"]]["due_date"] == "2027-03-01" and FG.MILESTONES[cm["id"]]["state"] == "active"
+assert T.gitlab_update_milestone("gitlab", 12, cm["id"], titel="Public Release")["hinweis"] == "unverändert"
+T.action_undo(cm["log_id"]); assert FG.MILESTONES[cm["id"]]["state"] == "closed" and cm["id"] in FG.MILESTONES    # schließt, löscht nicht
+for bad in (lambda: T.gitlab_create_milestone("gitlab", 12, "x", faellig="1.3.2027"), lambda: T.gitlab_update_milestone("gitlab", 12, 999, titel="x"),
+            lambda: T.gitlab_update_milestone("gitlab", 13, 5, titel="x")):
+    try:
+        bad(); raise SystemExit("Meilenstein-Schutz greift nicht")
+    except tools.ToolError:
+        pass
+# Issue: anlegen, zuordnen, Label, kommentieren, schließen, öffnen
+ci = T.gitlab_create_issue("gitlab", "holger/knipskarte", "Push-Mitteilungen", "Beschreibung", meilenstein_id=5, labels=["feature"],
+                           faellig="2027-01-05", zuweisen="holger")
+x_ = FG.ISSUES[(12, ci["iid"])]
+assert ci["iid"] == 60 and x_["milestone"] == 5 and x_["labels"] == ["feature"] and ci["zugewiesen"] == ["holger"] and ci["url"].endswith("/-/issues/60")
+assert T.gitlab_overview("gitlab", issues_je_meilenstein=2)["projekte"][0]["meilensteine"][0]["offene"][0]["iid"] == 60    # sofort sichtbar
+up_ = T.gitlab_update_issue("gitlab", 12, 60, labels_hinzu=["bug"], labels_weg=["feature"], meilenstein_id="keiner", faellig="", zuweisen="",
+                            aktion="schliessen")
+assert x_["labels"] == ["bug"] and x_["milestone"] is None and x_["due_date"] is None and x_["assignees"] == [] and x_["state"] == "closed"
+T.action_undo(up_["log_id"])
+assert x_["labels"] == ["feature"] and x_["milestone"] == 5 and x_["due_date"] == "2027-01-05" and [a["username"] for a in x_["assignees"]] == ["holger"] and x_["state"] == "opened"
+up2 = T.gitlab_update_issue("gitlab", 12, 60, aktion="schliessen"); T.gitlab_update_issue("gitlab", 12, 60, aktion="oeffnen")
+assert x_["state"] == "opened" and T.gitlab_update_issue("gitlab", 12, 60, aktion="oeffnen")["hinweis"] == "unverändert"
+cc = T.gitlab_comment_issue("gitlab", "holger/knipskarte", 60, "Erledigt in Build 12")
+assert cc["autor"] == "claude-hub" and "#note_" in cc["url"] and "log_id" not in cc
+assert T.gitlab_issue("gitlab", 12, 60)["kommentare"][-1]["text"] == "Erledigt in Build 12"
+T.action_undo(ci["log_id"]); assert x_["state"] == "closed" and (12, 60) in FG.ISSUES
+cl = T.gitlab_create_label("gitlab", 12, "ux", "#00aa88", "Oberfläche"); assert cl["name"] == "ux" and "log_id" not in cl
+for bad in (lambda: T.gitlab_create_label("gitlab", 12, "UX"), lambda: T.gitlab_create_label("gitlab", 12, "neu", "grün"),
+            lambda: T.gitlab_create_issue("gitlab", 12, "x", labels=["gibtsnicht"]), lambda: T.gitlab_create_issue("gitlab", 12, "x", zuweisen="niemand"),
+            lambda: T.gitlab_update_issue("gitlab", 12, 999, titel="x"), lambda: T.gitlab_create_issue("gitlab", 12, "x", meilenstein_id=999),
+            lambda: T.gitlab_create_issue("gitlab", 13, "x", meilenstein_id=5)):
+    try:
+        bad(); raise SystemExit("Issue-Schutz greift nicht")
+    except tools.ToolError:
+        pass
+assert not any(i["title"] == "x" for i in FG.ISSUES.values())
+# Rechte und Fehlermeldungen
+for bad in (lambda: T.gitlab_create_issue("gitlesen", 12, "x"), lambda: T.gitlab_comment_issue("gitlesen", 12, 42, "x"),
+            lambda: T.gitlab_projects("blog")):
+    try:
+        bad(); raise SystemExit("GitLab-Rechte greifen nicht")
+    except tools.ToolError:
+        pass
+db.x("UPDATE services SET secret=? WHERE name='gitlesen'", (crypto.enc("falsch"),))
+try:
+    T.gitlab_projects("gitlesen"); raise SystemExit("Falscher Token angenommen")
+except tools.ToolError as e:
+    assert "GitLab-Token ungültig oder ohne Recht" in str(e) and "falsch" not in str(e)
+assert not any(n.startswith("gitlab_") and ("delete" in n or "remove" in n) for n in dir(T))
+# Kein Token in Protokoll oder Antworten
+assert not db.one("SELECT 1 FROM audit WHERE summary LIKE ?", ("%" + FG.TOKEN + "%",))
+# Verbindungstest in der Weboberfläche
+from hub import web as _webg
+assert _webg.run_test("gitlab", (cg := {"base_url": GLB, "username": "token"}), FG.TOKEN) == \
+    "Verbindung ok: angemeldet als claude-hub, 2 Projekte sichtbar, Token läuft ab am 2027-12-20" and cg["login"] == "claude-hub"
+for tok_, text_ in ((FG.ADMIN_TOKEN, "Admin"), (FG.READ_TOKEN, "Scope 'api'"), ("falsch", "Token ungültig")):
+    try:
+        _webg.run_test("gitlab", {"base_url": GLB, "username": "token"}, tok_); raise SystemExit("GitLab-Verbindungstest ließ durch")
+    except (ValueError, _gl.GitLabError) as e:
+        assert text_ in str(e), e
+cfgg, permg = _webg.read_service_form({"base_url": "https://git.example.de/api/v4/", "p_read": "1", "p_organize": "1"}, "gitlab")
+assert cfgg["base_url"] == "https://git.example.de" and permg == {"read": 1, "organize": 1, "draft": 0, "send": 0}
+db.x("DELETE FROM services WHERE name IN ('gitlab','gitlesen')")
+print("Kalender, Kontakte, Deck, Dateien, School Planner, NextLedger, Kochbuch, Familytable, Blog, GitLab, osTicket, Wiki, Freigabe, Rückgängig, Rechte: ok")
 
 # ---------- Mail-Werkzeuge gegen Test-IMAP-Server ----------
 import fake_imap
@@ -1112,7 +1239,7 @@ try:
     assert r.status_code == 200 and r.json()["result"]["serverInfo"]["name"] == "mcp-hub", r.text
     assert "Daten Dritter" in r.json()["result"]["instructions"]
     names = [t["name"] for t in rpc("tools/list").json()["result"]["tools"]]
-    assert len(names) == 149 and "mail_send" in names and "heartbeat" in names and "family_plan" in names, names
+    assert len(names) == 161 and "mail_send" in names and "heartbeat" in names and "family_plan" in names, names
     r = rpc("tools/call", {"name": "list_services", "arguments": {}}).json()["result"]
     assert not r.get("isError") and "cloud" in r["content"][0]["text"], r
     r = rpc("tools/call", {"name": "calendar_events", "arguments": {"service": "cloud", "start": "2026-11-01", "end": "2027-01-01"}}).json()["result"]

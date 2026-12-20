@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% block body %}
 {% set preset = cfg.preset or preset_q or 'custom' %}
-<section class="card"><h1>{% if svc %}{{ svc.label }} bearbeiten{% else %}{% if kind == 'mail' %}Mailkonto{% elif kind == 'bookstack' %}BookStack-Wiki{% elif kind == 'osticket' %}osTicket{% elif kind == 'kuma' %}Kuma-Lebenszeichen{% elif kind == 'wordpress' %}WordPress-Blog{% else %}{{ presets[preset] }}{% endif %} hinzufügen{% endif %}</h1>
+<section class="card"><h1>{% if svc %}{{ svc.label }} bearbeiten{% else %}{% if kind == 'mail' %}Mailkonto{% elif kind == 'bookstack' %}BookStack-Wiki{% elif kind == 'osticket' %}osTicket{% elif kind == 'kuma' %}Kuma-Lebenszeichen{% elif kind == 'wordpress' %}WordPress-Blog{% elif kind == 'gitlab' %}GitLab-Zugang{% else %}{{ presets[preset] }}{% endif %} hinzufügen{% endif %}</h1>
 <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Bezeichnung<input name="label" value="{{ label or '' }}" placeholder="z. B. Firma" required></label>
 {% if not svc %}<label>Kurzname für Claude (klein, ohne Leerzeichen)<input name="name" value="{{ name or '' }}" placeholder="z. B. firma" pattern="[a-z0-9-]*"></label>{% endif %}
@@ -18,6 +18,11 @@
 <label>Adresse des Blogs<input name="base_url" type="url" value="{{ cfg.base_url or '' }}" placeholder="https://blog.example.de" required></label>
 <label class="inline"><input type="checkbox" name="site_admin" value="1" {{ 'checked' if cfg.site_admin }}> Website verwalten: Seiten, Menüs, Vorlagen und Stile, Widgets, Einstellungen, Plugins ein-/ausschalten (Blog-Benutzer braucht die Rolle Administrator; Änderungen immer erst nach deiner Freigabe; Plugins installieren und Benutzer verwalten gibt es nicht)</label>
 <p class="meta">Ohne Website-Verwaltung genügt ein eigener Benutzer mit der Rolle Autor (darf nur eigene Beiträge schreiben). Das Anwendungspasswort erzeugst du in WordPress unter Benutzer → Profil → Anwendungspasswörter; die Leerzeichen darin sind egal. Nicht das normale Passwort verwenden.</p>
+{% elif kind == 'gitlab' %}
+<label>Adresse von GitLab<input name="base_url" type="url" value="{{ cfg.base_url or '' }}" placeholder="https://git.example.de" required></label>
+<p class="meta">Am besten ein eigener normaler User (z. B. <code>claude-hub</code>, kein Admin), als Reporter oder Developer in genau den Projekten, die Claude sehen soll; archivierte Projekte bleiben außen vor. Für diesen User einen Personal Access Token mit Scope <code>api</code> und Ablaufdatum erzeugen (Profil → Access tokens). Der Hub liest und pflegt nur Meilensteine, Issues, Labels und Kommentare; Code, Merge Requests, Pipelines, Einstellungen und Mitglieder fasst er nicht an, und er löscht nichts.{% if cfg.login %} Angemeldet als {{ cfg.login }}.{% endif %}</p>
+<label>Personal Access Token<input name="password" type="password" autocomplete="new-password" {{ 'required' if not svc }} placeholder="{{ 'unverändert lassen = leer' if svc }}"></label>
+<label>Zeitzone<input name="timezone" value="{{ cfg.timezone or 'Europe/Berlin' }}"></label>
 {% elif kind == 'kuma' %}
 <label>Adresse von Uptime Kuma<input name="base_url" type="url" value="{{ cfg.base_url or '' }}" placeholder="https://status.example.de" required></label>
 <p class="meta">Lege in Kuma je Aufgabe einen Monitor vom Typ „Push“ an und trage hier pro Zeile <code>name=token</code> ein (statt des Tokens geht auch die ganze Push-Adresse). Claude ruft dann <code>heartbeat(name, status, msg)</code> auf. Die Tokens werden verschlüsselt abgelegt; beim Bearbeiten leer lassen = unverändert.{% if cfg.names %} Eingerichtet: {{ cfg.names|join(', ') }}.{% endif %}</p>
@@ -62,12 +67,12 @@
 <label>Zeitzone<input name="timezone" value="{{ cfg.timezone or 'Europe/Berlin' }}"></label>
 {% endif %}
 
-{% if kind not in ['bookstack', 'osticket', 'kuma'] %}<div class="grid2"><label>Benutzername<input name="username" value="{{ cfg.username or '' }}" autocomplete="off" required></label>
+{% if kind not in ['bookstack', 'osticket', 'kuma', 'gitlab'] %}<div class="grid2"><label>Benutzername<input name="username" value="{{ cfg.username or '' }}" autocomplete="off" required></label>
 <label>Passwort / App-Passwort<input name="password" type="password" autocomplete="new-password" {{ 'required' if not svc }} placeholder="{{ 'unverändert lassen = leer' if svc }}"></label></div>{% endif %}
 
 <fieldset><legend>Was darf Claude hier?</legend>
 <label class="inline"><input type="checkbox" name="p_read" value="1" {{ 'checked' if perms.read }}> Lesen und suchen</label>
-<label class="inline"><input type="checkbox" name="p_organize" value="1" {{ 'checked' if perms.organize }}> {% if kind == 'bookstack' %}Organisieren (Seiten und Kapitel anlegen, Seiten ändern und löschen){% elif kind == 'osticket' %}Organisieren (interne Notizen, Status ändern, zuweisen, Tickets anlegen){% elif kind == 'kuma' %}Lebenszeichen senden (aus = Werkzeug abgeschaltet){% elif kind == 'wordpress' %}Organisieren (Kommentare moderieren, Kategorien anlegen, Medien beschriften, Papierkorb nach Freigabe){% else %}Organisieren (verschieben, markieren, in den Papierkorb; Termine und Kontakte ändern){% endif %}</label>
+<label class="inline"><input type="checkbox" name="p_organize" value="1" {{ 'checked' if perms.organize }}> {% if kind == 'bookstack' %}Organisieren (Seiten und Kapitel anlegen, Seiten ändern und löschen){% elif kind == 'osticket' %}Organisieren (interne Notizen, Status ändern, zuweisen, Tickets anlegen){% elif kind == 'kuma' %}Lebenszeichen senden (aus = Werkzeug abgeschaltet){% elif kind == 'gitlab' %}Organisieren (Meilensteine, Issues und Labels anlegen und ändern, schließen, kommentieren; gelöscht wird nie){% elif kind == 'wordpress' %}Organisieren (Kommentare moderieren, Kategorien anlegen, Medien beschriften, Papierkorb nach Freigabe){% else %}Organisieren (verschieben, markieren, in den Papierkorb; Termine und Kontakte ändern){% endif %}</label>
 {% if kind == 'wordpress' %}<label class="inline"><input type="checkbox" name="p_draft" value="1" {{ 'checked' if perms.draft }}> Entwürfe anlegen und ändern, Bilder hochladen (nie veröffentlicht)</label>
 <label class="inline"><input type="checkbox" name="p_send" value="1" {{ 'checked' if perms.send }}> Veröffentlichen, planen und Live-Änderungen (immer erst nach deiner Freigabe)</label>{% endif %}
 {% if kind == 'osticket' %}<label class="inline"><input type="checkbox" name="p_send" value="1" {{ 'checked' if perms.send }}> Antworten an Nutzer senden (immer erst nach deiner Freigabe)</label>{% endif %}
