@@ -6,6 +6,9 @@ import re
 import requests
 
 
+NEWSLETTER = "/mcp-hub/v1"
+
+
 class BlogError(Exception):
     pass
 
@@ -17,9 +20,9 @@ class Blog:
         token = base64.b64encode(f"{user}:{app_password.replace(' ', '')}".encode()).decode()
         self.s.headers.update({"Authorization": "Basic " + token, "Accept": "application/json", "User-Agent": "mcp-hub/3"})
 
-    def call(self, method: str, path: str, data=None, params=None, raw=None, headers=None):
+    def call(self, method: str, path: str, data=None, params=None, raw=None, headers=None, root="/wp/v2"):
         try:
-            r = self.s.request(method, self.base + "/wp-json/wp/v2" + path, json=data, params=params, data=raw,
+            r = self.s.request(method, self.base + "/wp-json" + root + path, json=data, params=params, data=raw,
                                headers=headers, timeout=60, allow_redirects=False)
         except requests.RequestException as e:
             raise BlogError(f"Blog nicht erreichbar: {type(e).__name__}") from None
@@ -31,6 +34,14 @@ class Blog:
             return body, r.headers
         code = (body or {}).get("code", "") if isinstance(body, dict) else ""
         msg = (body or {}).get("message", "") if isinstance(body, dict) else ""
+        if root == NEWSLETTER:
+            if code == "rest_no_route":
+                raise BlogError("Im Blog fehlt das Plugin 'MCP-Hub für MailPoet' oder es ist ausgeschaltet. Es liegt im "
+                                "Hub-Repo unter wordpress-plugin/ und wird einmal im Blog installiert.")
+            if r.status_code == 403 and code == "rest_forbidden":
+                raise BlogError("Der Blog-Benutzer darf in MailPoet keine E-Mails verwalten.")
+            if code == "mcp_hub_mailpoet":
+                raise BlogError(html.unescape(msg))
         if r.status_code == 401 or code in ("incorrect_password", "invalid_username", "rest_not_logged_in"):
             raise BlogError("Anmeldung abgelehnt: Benutzername oder Anwendungspasswort stimmt nicht, "
                             "oder ein Sicherheits-Plugin blockiert Anwendungspasswörter.")
@@ -43,6 +54,10 @@ class Blog:
         if r.status_code in (301, 302, 307, 308):
             raise BlogError("Der Blog leitet die Schnittstelle um. Bitte die Adresse genau so eintragen, wie sie im Browser steht.")
         raise BlogError(f"Blog meldet Status {r.status_code}. {html.unescape(msg)}".strip())
+
+    def news(self, method: str, path: str = "", data=None, params=None):
+        """Newsletter über das Begleit-Plugin 'MCP-Hub für MailPoet'."""
+        return self.call(method, "/newsletters" + path, data, params, root=NEWSLETTER)[0]
 
     def get(self, path, **params):
         return self.call("GET", path, params=params or None)[0]

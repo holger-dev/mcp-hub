@@ -1,5 +1,11 @@
 # Änderungen
 
+## 3.7 (2026-12-26)
+- WordPress: **Newsletter über MailPoet**. Auflisten, lesen, als Entwurf anlegen und ändern, für einen Termin einplanen,
+  Einplanung aufheben (`newsletter_list`, `newsletter_read`, `newsletter_create_draft`, `newsletter_update_draft`,
+  `newsletter_schedule`, `newsletter_unschedule`). Einplanen und Aufheben nur nach Freigabe, sofort versenden geht nicht.
+- Dafür braucht der Blog einmalig das Plugin „MCP-Hub für MailPoet“ aus `wordpress-plugin/`.
+
 ## 3.6 (2026-12-20)
 - Neuer Dienst **GitLab**: Projekte, Meilensteine, Issues, Labels und Kommentare lesen; Meilensteine und Issues
   anlegen, ändern, schließen und wieder öffnen; Issues kommentieren; Labels anlegen (12 Werkzeuge `gitlab_*`).

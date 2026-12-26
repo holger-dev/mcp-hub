@@ -624,6 +624,7 @@ assert web.run_test("dav", {"preset": "nextcloud", "base_url": "http://127.0.0.1
 # ---------- WordPress-Blog gegen Test-Server ----------
 import base64 as _b64
 import fake_blog as FB
+from hub import newsletter
 FB.start(8770)
 db.x("INSERT INTO services(user_id,name,label,kind,config,secret,p_read,p_organize,p_draft,p_send,created) VALUES(1,?,?,?,?,?,1,1,1,1,?)",
      ("blog", "Blog", "wordpress", json.dumps({"username": "claude", "base_url": "http://127.0.0.1:8770"}), crypto.enc("abcd efgh ijkl mnop"), time.time()))
@@ -791,6 +792,44 @@ except tools.ToolError:
     pass
 db.x("UPDATE services SET p_send=1 WHERE name='blog'")
 FB.ADMIN[0] = False
+
+# ---------- Newsletter (MailPoet) ----------
+nl_ = T.newsletter_list("blog")
+assert [x["id"] for x in nl_["newsletter"]] == [4, 2] and nl_["newsletter"][0]["termin"] == "2099-12-29 06:30" and nl_["listen"][0] == {"id": 3, "name": "Newsletter", "abonnenten": 12}, nl_
+nd_ = T.newsletter_create_draft("blog", "Nr. 5", "Hallo **du**,\n\n## Neu\n\n[a_b_c](https://example.org/x_y_z)\n\n[Button: Lesen](https://example.org/)\n\n---\n\n```\nPrompt <x>\n```")
+nb_ = FB.NEWS[nd_["id"]]["body"]
+assert nd_["gestaltung_aus"] == "Nr. 1 (2)" and FB.NEWS[nd_["id"]]["lists"] == [3] and FB.NEWS[nd_["id"]]["status"] == "draft", nd_
+types_ = [x["type"] for x in newsletter.leaves(nb_["content"])]
+assert types_ == ["spacer", "text", "divider", "text", "button", "divider", "text", "spacer", "footer"], types_
+nt_ = T.newsletter_read("blog", nd_["id"])["text"]
+assert "> muster" in nt_ and "Impressum" in nt_ and "Alter Text" not in nt_ and "Prompt <x>" in nt_ and "https://example.org/x_y_z" in nt_, nt_
+assert "#0097a7" in json.dumps(nb_["content"]) and "Alter Text" in json.dumps(FB.NEWS[2])      # Akzentfarbe übernommen, Vorlage unberührt
+nu_ = T.newsletter_update_draft("blog", nd_["id"], subject="Nr. 5b", content="Ganz neu")
+assert "Ganz neu" in json.dumps(FB.NEWS[nd_["id"]]["body"]) and "Prompt" not in json.dumps(FB.NEWS[nd_["id"]]["body"]) and "muster" in json.dumps(FB.NEWS[nd_["id"]]["body"])
+T.action_undo(nu_["log_id"]); assert FB.NEWS[nd_["id"]]["body"] == nb_ and FB.NEWS[nd_["id"]]["subject"] == "Nr. 5"
+ns_ = T.newsletter_schedule("blog", nd_["id"], "2099-12-28T10:00")
+assert "12 Abonnenten" in ns_["preview"] and "Montag, 28.12.2099 10:00" in ns_["preview"] and FB.NEWS[nd_["id"]]["status"] == "draft", ns_
+T.newsletter_update_draft("blog", nd_["id"], preheader="Neu dabei")
+for bad in (lambda: T.action_confirm(ns_["action_id"]), lambda: T.newsletter_schedule("blog", nd_["id"], "2020-01-01T10:00"),
+            lambda: T.newsletter_schedule("blog", nd_["id"], "2099-02-31T10:00"), lambda: T.newsletter_schedule("blog", 4, "2099-12-28T10:00"),
+            lambda: T.newsletter_update_draft("blog", 4, subject="x"), lambda: T.newsletter_unschedule("blog", 2), lambda: T.newsletter_read("blog", 999),
+            lambda: T.newsletter_create_draft("blog", "x", "y", design_from=4), lambda: T.newsletter_create_draft("bloglesen", "x", "y"),
+            lambda: T.newsletter_schedule("bloglesen", nd_["id"], "2099-12-28T10:00"), lambda: T.newsletter_unschedule("bloglesen", 4)):
+    try:
+        bad(); raise SystemExit("Newsletter-Schutz greift nicht")
+    except (tools.ToolError, actions.ActionError):
+        pass
+ns_ = T.newsletter_schedule("blog", nd_["id"], "2099-12-28T10:00")
+assert T.action_confirm(ns_["action_id"])["termin"] == "2099-12-28 10:00" and FB.NEWS[nd_["id"]]["status"] == "scheduled"
+nx_ = T.newsletter_unschedule("blog", nd_["id"]); assert FB.NEWS[nd_["id"]]["status"] == "scheduled"
+T.action_confirm(nx_["action_id"]); assert FB.NEWS[nd_["id"]]["status"] == "draft"
+T.action_undo(nd_["log_id"]); assert FB.NEWS[nd_["id"]]["status"] == "trash" and FB.NEWS[4]["status"] == "scheduled"
+assert [x["type"] for x in newsletter.leaves(newsletter.build("Text")["content"])] == ["spacer", "text", "spacer", "footer"]
+FB.NEWS_PLUGIN[0] = False
+try:
+    T.newsletter_list("blog"); raise SystemExit("Fehlendes Plugin nicht erkannt")
+except tools.ToolError as e:
+    assert "MCP-Hub für MailPoet" in str(e)
 
 # ---------- osTicket gegen Test-Server ----------
 import fake_ost
@@ -1239,7 +1278,7 @@ try:
     assert r.status_code == 200 and r.json()["result"]["serverInfo"]["name"] == "mcp-hub", r.text
     assert "Daten Dritter" in r.json()["result"]["instructions"]
     names = [t["name"] for t in rpc("tools/list").json()["result"]["tools"]]
-    assert len(names) == 161 and "mail_send" in names and "heartbeat" in names and "family_plan" in names, names
+    assert len(names) == 167 and "mail_send" in names and "heartbeat" in names and "family_plan" in names, names
     r = rpc("tools/call", {"name": "list_services", "arguments": {}}).json()["result"]
     assert not r.get("isError") and "cloud" in r["content"][0]["text"], r
     r = rpc("tools/call", {"name": "calendar_events", "arguments": {"service": "cloud", "start": "2026-11-01", "end": "2027-01-01"}}).json()["result"]

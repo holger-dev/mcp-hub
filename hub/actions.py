@@ -58,7 +58,7 @@ def execute(aid: str, via: str) -> dict:
         raise ActionError("Der Dienst existiert nicht mehr.")
     params = json.loads(crypto.dec(row["params"]))
     kind = row["kind"]
-    need = "send" if kind in ("mail_send", "osticket_reply", "blog_publish", "blog_live") else "organize"
+    need = "send" if kind in ("mail_send", "osticket_reply", "blog_publish", "blog_live", "newsletter_schedule", "newsletter_unschedule") else "organize"
     if not svc.perms[need]:
         raise ActionError(f"Dem Dienst '{svc.name}' fehlt das Recht '{need}'.")
     if kind == "mail_send":
@@ -362,7 +362,19 @@ def _files_delete(svc, p):
             "wiederherstellen."}, None
 
 
-RUN = {"blog_live": _blog_live, "blog_publish": _blog_publish, "blog_trash": _blog_trash, "cookbook_delete": _cookbook_delete, "family_delete_proposal": _family_delete_proposal,
+def _newsletter_schedule(svc, p):
+    n = blog_client(svc).news("POST", f"/{int(p['id'])}/schedule", {"at": p["at"], "version": p["version"]})
+    return {"status": "eingeplant", "id": n["id"], "betreff": n["subject"], "termin": (n["scheduled_at"] or "").replace("T", " ")[:16],
+            "hinweis": "Bis zum Termin hebt newsletter_unschedule die Einplanung wieder auf."}, None
+
+
+def _newsletter_unschedule(svc, p):
+    n = blog_client(svc).news("POST", f"/{int(p['id'])}/unschedule")
+    return {"status": "Einplanung aufgehoben, wieder Entwurf", "id": n["id"], "betreff": n["subject"],
+            "hinweis": "Zum erneuten Einplanen newsletter_schedule verwenden."}, None
+
+
+RUN = {"newsletter_schedule": _newsletter_schedule, "newsletter_unschedule": _newsletter_unschedule, "blog_live": _blog_live, "blog_publish": _blog_publish, "blog_trash": _blog_trash, "cookbook_delete": _cookbook_delete, "family_delete_proposal": _family_delete_proposal,
        "osticket_reply": _osticket_reply, "planner_delete": _planner_delete, "ledger_document": _ledger_document, "files_delete": _files_delete, "wiki_delete": _wiki_delete, "deck_delete": _deck_delete, "mail_send": _send, "mail_delete": _move, "mail_move": _move, "dav_delete": _dav_delete,
        "contacts_copy": _contacts_copy}
 
@@ -403,7 +415,7 @@ def undo(log_id: int) -> str:
     if u["kind"] == "blog_restore":
         b = blog_client(svc)
         for step in u["steps"]:
-            b.call(step["method"], step["path"], step.get("data"), params=step.get("params"))
+            b.call(step["method"], step["path"], step.get("data"), params=step.get("params"), root=step.get("root") or "/wp/v2")
         db.x("UPDATE audit SET undone=1 WHERE id=?", (log_id,))
         db.audit("undo", svc.name, f"Rückgängig #{log_id}: {u['text']}")
         return u["text"]

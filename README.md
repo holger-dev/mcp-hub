@@ -62,6 +62,7 @@ set-password NAME | reset-totp NAME | lock [NAME]`.
 | Kochbuch (Cookbook) | Nextcloud-App (Häkchen am Nextcloud-Dienst): Rezepte suchen und lesen, anlegen, aus dem Netz importieren, bereinigen (Zutaten, Schritte, Zeiten, Kategorien, Schlagworte), Kategorien umbenennen; Löschen nur nach Vorschau |
 | Familytable | Nextcloud-App (Häkchen am Nextcloud-Dienst): Wochenplan, Vorschläge und Abstimmungen, Festlegen (auch „Spitzenreiter übernehmen“), Rückblick, Einstellungen, Einkaufsliste mit Abgleich zum Plan |
 | WordPress-Blog | REST-Schnittstelle mit Anwendungspasswort. Beiträge und Seiten lesen, als Entwurf aus Markdown anlegen und ändern, veröffentlichen oder planen; Kommentare moderieren und beantworten; Kategorien anlegen; Bilder aus Nextcloud oder Mailanhang hochladen und beschriften. Mit „Website verwalten“ (Rolle Administrator): Einstellungen, Menüs und Navigation, Vorlagen und Stile (Block-Themes), Widgets, Plugins ein-/ausschalten. Alles öffentlich Sichtbare nur nach Vorschau und mit Rückgängig |
+| Newsletter (MailPoet) | Teil des WordPress-Dienstes, braucht das Plugin „MCP-Hub für MailPoet“ aus `wordpress-plugin/` im Blog. Newsletter und Listen lesen, Entwürfe aus Markdown in der Gestaltung eines vorhandenen Newsletters anlegen und ändern; einplanen und Einplanung aufheben nur nach Vorschau |
 | GitLab | REST-Schnittstelle (api/v4) mit dem Personal Access Token eines eigenen Users (kein Admin). Sichtbar sind nur Projekte, in denen dieser User Mitglied ist, archivierte nie. Projekte, Meilensteine mit Fortschritt, Issues, Labels und Kommentare lesen; Meilensteine und Issues anlegen, ändern, schließen und wieder öffnen; Issues kommentieren; Labels anlegen. `gitlab_overview` liefert das Gesamtbild fürs Projekt-Cockpit in einem Aufruf (60 Sekunden zwischengespeichert). Nichts wird gelöscht |
 | BookStack-Wiki | Suchen, Bücher und Seiten lesen, Seiten und Kapitel anlegen, Seiten ändern (Anmeldung per API-Token) |
 | osTicket | Tickets auflisten, suchen und lesen (mit Verlauf und Anhängen), interne Notizen, Status ändern, zuweisen, Ticket anlegen; Antworten an Nutzer nur nach Vorschau. Braucht das Plugin „Hub API“ aus `osticket-plugin/` in osTicket |
@@ -122,6 +123,8 @@ Einzelheiten anders verhalten. Deshalb beim ersten Dienst mit Lesen beginnen.
 - GitLab: Code, Branches, Merge Requests, Pipelines, CI-Variablen, Projekteinstellungen und Mitglieder fasst der Hub
   nicht an, und er löscht nichts. Darum lassen sich Kommentare und neue Labels nicht zurücknehmen; angelegte
   Meilensteine und Issues werden beim Rückgängigmachen geschlossen.
+- Newsletter: nur Standard-Newsletter des klassischen MailPoet-Editors (bei solchen aus dem Block-Editor lässt sich der
+  Inhalt nicht ändern). Sofort versenden, Testmails, Abonnenten verwalten und endgültiges Löschen gibt es nicht.
 - Blog: Plugins installieren oder löschen, Themes wechseln, Theme-Dateien (PHP/CSS) bearbeiten und Benutzer verwalten
   gehen bewusst nicht. Veröffentlichen lässt sich nicht zurücknehmen (Feeds und Benachrichtigungen sind raus).
 

@@ -18,7 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.utilities.types import Image
 from mcp.types import ToolAnnotations
 
-from . import actions, blog, config, dav, db, deck, files, gitlab, kuma, mail, ncapps, oauth, osticket, wiki
+from . import actions, blog, config, dav, db, deck, files, gitlab, kuma, mail, ncapps, newsletter, oauth, osticket, wiki
 
 INSTRUCTIONS = """Zugang zu den Mail-, Kalender-, Kontakt-, Datei-, Wiki-, Ticket-, Blog- und GitLab-Diensten des Nutzers.
 Beginne mit list_services: dort stehen die Dienste und was du bei jedem darfst.
@@ -3323,6 +3323,157 @@ def blog_toggle_plugin(service: str, plugin: str, active: bool) -> str:
                   "Ausschalten kann Funktionen der Website abschalten (Formulare, SEO, Caching …)." if not active else ""],
                  [{"method": "POST", "path": path, "data": {"status": want},
                    "undo": {"method": "POST", "path": path, "data": {"status": p.get("status")}}}])
+
+
+# ---------------- Newsletter (MailPoet im Blog) ----------------
+# Braucht im Blog das Plugin "MCP-Hub für MailPoet" (wordpress-plugin/). Entwürfe gehen ohne Freigabe, Einplanen und
+# Aufheben nur nach Vorschau. Sofort versenden gibt es nicht, ebenso wenig Empfängerdaten.
+
+_NSTATUS = {"draft": "Entwurf", "scheduled": "eingeplant", "sending": "wird versendet", "sent": "versendet", "trash": "Papierkorb"}
+
+
+def _when(s) -> str:
+    return (s or "").replace("T", " ")[:16]
+
+
+def _news_row(n: dict) -> dict:
+    row = {"id": n["id"], "betreff": n["subject"], "status": _NSTATUS.get(n["status"], n["status"]),
+           "listen": [f"{x['name']} ({x['id']})" for x in n["lists"]], "geaendert": _when(n["updated_at"])}
+    if n.get("scheduled_at"):
+        row["termin"] = _when(n["scheduled_at"])
+    if n.get("sent_at"):
+        row["versendet"] = _when(n["sent_at"])
+    return row
+
+
+def _news_body(content, body, base) -> dict:
+    if content is not None and body is not None:
+        raise ToolFail("Bitte content (Markdown) oder body (MailPoet-JSON) angeben, nicht beides.")
+    return body if body is not None else newsletter.build(content, base)
+
+
+@tool(read_only=True)
+def newsletter_list(service: str, status: str = "", limit: int = 30) -> str:
+    """Listet die MailPoet-Newsletter des Blogs, neueste zuerst, dazu die Empfängerlisten mit Zahl der Abonnenten.
+    status: leer (alle), draft, scheduled, sending oder sent. Zeiten in der Ortszeit des Blogs."""
+    svc, b = blogc(service, "read")
+    if status and status not in ("draft", "scheduled", "sending", "sent"):
+        raise ToolFail("status muss leer, draft, scheduled, sending oder sent sein.")
+    r = b.news("GET", params={"status": status or "all", "limit": max(1, min(int(limit), 100))})
+    return {"newsletter": [_news_row(n) for n in r["newsletters"]], "gesamt": r["total"],
+            "listen": [{"id": x["id"], "name": x["name"], "abonnenten": x["subscribed"]} for x in r["lists"]],
+            "zeitzone": r["timezone"], "jetzt": _when(r["now"])}
+
+
+@tool(read_only=True)
+def newsletter_read(service: str, newsletter_id: int, with_body: bool = False) -> str:
+    """Liest einen Newsletter: Betreff, Vorschautext, Absender, Listen, Termin, Text und Vorschau-Link.
+    with_body liefert zusätzlich den Aufbau als MailPoet-JSON."""
+    svc, b = blogc(service, "read")
+    n = b.news("GET", f"/{int(newsletter_id)}")
+    out = dict(_news_row(n), vorschautext=n["preheader"], absender=f"{n['sender_name']} <{n['sender_address']}>",
+               antwort_an=n["reply_to_address"], text=newsletter.plain(n), vorschau=n["preview_url"])
+    if with_body:
+        out["body"] = n["body"]
+    return out
+
+
+@tool()
+def newsletter_create_draft(service: str, subject: str, content: str | None = None, preheader: str = "",
+                            list_ids: list[int] | None = None, design_from: int = 0, body: dict | None = None) -> str:
+    """Legt einen Newsletter als Entwurf an (es wird NICHTS versendet). content als Markdown: Absätze, Überschriften
+    (## groß, ### kleiner), Listen, Zitate, Links, Kasten mit ```; auf eigener Zeile ![alt](https://…), --- und
+    [Button: Text](https://…). Persönliche Anrede geht mit [subscriber:firstname | default:du]. Kopf, Fuß und
+    Gestaltung kommen aus dem Newsletter design_from (0 = der neueste, -1 = schlicht). Ohne list_ids gelten dessen
+    Listen. body statt content: kompletter Aufbau als MailPoet-JSON (siehe newsletter_read mit with_body)."""
+    svc, b = blogc(service, "draft")
+    if not subject.strip() or not (content or "").strip() and not body:
+        raise ToolFail("Betreff und Inhalt werden gebraucht.")
+    src = None
+    if design_from > 0:
+        src = b.news("GET", f"/{int(design_from)}")
+        if src["editor"] != "classic":
+            raise ToolFail("Der Newsletter in design_from stammt aus dem Block-Editor und taugt nicht als Vorlage.")
+    elif design_from == 0:
+        src = next((b.news("GET", f"/{x['id']}") for x in b.news("GET", params={"limit": 30})["newsletters"]
+                    if x["editor"] == "classic" and x["status"] != "trash"), None)
+    lists_ = [int(x) for x in list_ids or []] or [x["id"] for x in (src or {}).get("lists") or []]
+    if not lists_:
+        raise ToolFail("Bitte list_ids angeben (Listen stehen in newsletter_list).")
+    n = b.news("POST", "", {"subject": subject, "preheader": preheader, "list_ids": lists_,
+                            "body": _news_body(content, body, (src or {}).get("body"))})
+    note(f"Newsletter-Entwurf {n['subject'][:60]}", {"kind": "blog_restore", "service": svc.name, "text": "Newsletter-Entwurf in den Papierkorb gelegt.",
+         "steps": [{"method": "DELETE", "path": f"/newsletters/{n['id']}", "root": blog.NEWSLETTER}]})
+    return dict(_news_row(n), status_text="Entwurf angelegt, nichts versendet", vorschau=n["preview_url"],
+                gestaltung_aus=f"{src['subject']} ({src['id']})" if src and body is None else "mitgeliefert" if body else "schlicht")
+
+
+@tool()
+def newsletter_update_draft(service: str, newsletter_id: int, subject: str | None = None, content: str | None = None,
+                            preheader: str | None = None, list_ids: list[int] | None = None, body: dict | None = None) -> str:
+    """Ändert einen Newsletter-Entwurf, nur angegebene Felder. content (Markdown wie bei newsletter_create_draft)
+    ersetzt den ganzen Text; Kopf, Fuß und Gestaltung bleiben. Eingeplantes erst mit newsletter_unschedule
+    zurückholen."""
+    svc, b = blogc(service, "draft")
+    old = b.news("GET", f"/{int(newsletter_id)}")
+    data = {k: v for k, v in {"subject": subject, "preheader": preheader, "list_ids": list_ids}.items() if v is not None}
+    if content is not None or body is not None:
+        data["body"] = _news_body(content, body, old["body"])
+    if not data:
+        raise ToolFail("Bitte mindestens ein Feld angeben.")
+    n = b.news("POST", f"/{int(newsletter_id)}", data)
+    before = {"subject": old["subject"], "preheader": old["preheader"], "list_ids": [x["id"] for x in old["lists"]], "body": old["body"]}
+    back = {k: before[k] for k in data if before[k] or k == "preheader"}
+    names = {"subject": "Betreff", "preheader": "Vorschautext", "list_ids": "Listen", "body": "Inhalt"}
+    note(f"Newsletter-Entwurf {n['subject'][:50]}: " + ", ".join(names[k] for k in data),
+         {"kind": "blog_restore", "service": svc.name, "text": "Newsletter-Entwurf auf den vorigen Stand zurückgesetzt.",
+          "steps": [{"method": "POST", "path": f"/newsletters/{int(newsletter_id)}", "data": back, "root": blog.NEWSLETTER}]} if back else None)
+    return dict(_news_row(n), geaenderte_felder=[names[k] for k in data], vorschau=n["preview_url"])
+
+
+@tool(destructive=True)
+def newsletter_schedule(service: str, newsletter_id: int, date: str) -> str:
+    """Bereitet das Einplanen eines Newsletter-Entwurfs vor (Vorschau zur Freigabe). date als JJJJ-MM-TTTHH:MM in
+    der Ortszeit des Blogs, mindestens fünf Minuten in der Zukunft. Zum Termin geht die Mail an alle Abonnenten der
+    Listen. Sofort versenden gibt es nicht. Wird der Entwurf nach der Vorschau geändert, verfällt die Freigabe."""
+    svc, b = blogc(service, "send")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", date):
+        raise ToolFail("date bitte als JJJJ-MM-TTTHH:MM.")
+    try:
+        when = dt.datetime.fromisoformat(date)
+    except ValueError:
+        raise ToolFail("Diesen Zeitpunkt gibt es nicht.") from None
+    n = b.news("GET", f"/{int(newsletter_id)}")
+    if n["status"] != "draft":
+        raise ToolFail(f"Der Newsletter ist '{_NSTATUS.get(n['status'], n['status'])}'. Einplanen geht nur bei Entwürfen.")
+    if not n["lists"]:
+        raise ToolFail("Der Newsletter hat noch keine Liste (newsletter_update_draft mit list_ids).")
+    info = b.news("GET", params={"limit": 1})
+    if date <= info["now"][:16]:
+        raise ToolFail("Der Termin liegt in der Vergangenheit.")
+    count = {x["id"]: x["subscribed"] for x in info["lists"]}
+    text = newsletter.plain(n)
+    day = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"][when.weekday()]
+    preview = (f"NEWSLETTER EINPLANEN für {day}, {when:%d.%m.%Y %H:%M} ({info['timezone']}, {svc.label})\n"
+               f"Betreff: {n['subject']}\nVorschautext: {n['preheader'] or 'keiner'}\n"
+               f"Absender: {n['sender_name']} <{n['sender_address']}>\n"
+               f"An: {', '.join(x['name'] + ' (' + str(count.get(x['id'], '?')) + ' Abonnenten)' for x in n['lists'])}\n\n"
+               f"{text[:1500]}{' …' if len(text) > 1500 else ''}")
+    return dict(actions.create("newsletter_schedule", svc.name, {"id": n["id"], "at": date, "version": n["version"]}, preview),
+                vorschau_link=n["preview_url"])
+
+
+@tool(destructive=True)
+def newsletter_unschedule(service: str, newsletter_id: int) -> str:
+    """Bereitet das Aufheben einer Einplanung vor (Vorschau zur Freigabe). Der Newsletter wird wieder zum Entwurf
+    und geht nicht raus, bis er neu eingeplant ist."""
+    svc, b = blogc(service, "send")
+    n = b.news("GET", f"/{int(newsletter_id)}")
+    if n["status"] != "scheduled":
+        raise ToolFail(f"Der Newsletter ist nicht eingeplant, sondern '{_NSTATUS.get(n['status'], n['status'])}'.")
+    return actions.create("newsletter_unschedule", svc.name, {"id": n["id"]},
+                          f"EINPLANUNG AUFHEBEN ({svc.label})\nBetreff: {n['subject']}\nBisheriger Termin: {_when(n['scheduled_at'])}\n"
+                          "Der Newsletter wird wieder zum Entwurf und nicht versendet.")
 
 
 # ---------------- GitLab (Meilensteine und Issues) ----------------
