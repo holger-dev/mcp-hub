@@ -34,6 +34,16 @@ STYLES = {77: {"id": 77, "styles": {"color": {"text": "#111"}}, "settings": {}}}
 THEME = {"stylesheet": "muster", "name": {"rendered": "Muster"}, "version": "1.2", "is_block_theme": True,
          "_links": {"wp:user-global-styles": [{"href": "http://127.0.0.1:8770/wp-json/wp/v2/global-styles/77"}]}}
 WIDGETS = {"block-2": {"id": "block-2", "id_base": "block", "sidebar": "sidebar-1", "instance": {"raw": {"content": "<p>Hallo</p>"}}, "rendered": "<p>Hallo</p>"}}
+NEWS = {
+    2: {"id": 2, "subject": "Nr. 1", "preheader": "", "status": "sent", "scheduled_at": None, "sent_at": "2026-12-15T07:30:00", "lists": [3], "editor": "classic",
+        "body": {"globalStyles": {"link": {"fontColor": "#0097a7"}}, "content": {"type": "container", "orientation": "vertical", "blocks": [
+            {"type": "container", "orientation": "horizontal", "blocks": [{"type": "container", "orientation": "vertical", "blocks": [
+                {"type": "spacer"}, {"type": "text", "text": "<p><strong>&gt; muster</strong></p>"}, {"type": "divider"}, {"type": "text", "text": "<p>Alter Text</p>"}]}]},
+            {"type": "container", "orientation": "horizontal", "blocks": [{"type": "container", "orientation": "vertical", "blocks": [
+                {"type": "spacer"}, {"type": "footer", "text": '<p><a href="[link:subscription_unsubscribe_url]">Abmelden</a> Impressum</p>'}]}]}]}}},
+    4: {"id": 4, "subject": "Nr. 3", "preheader": "", "status": "scheduled", "scheduled_at": "2099-12-29T06:30:00", "sent_at": None, "lists": [3], "editor": "block", "body": None}}
+LISTS = {3: "Newsletter", 1: "WordPress-Benutzer"}
+NEWS_PLUGIN = [True]     # False: Begleit-Plugin fehlt im Blog
 PLUGINS = {"akismet/akismet": {"plugin": "akismet/akismet", "name": "Akismet", "version": "5.3", "status": "active"}}
 ADMIN = [False]          # True: der Blog-Benutzer ist Administrator
 MEDIA = {}
@@ -75,6 +85,8 @@ class H(BaseHTTPRequestHandler):
             return self.out(401, {"code": "incorrect_password", "message": "Das Passwort ist falsch."})
         u = urlparse(self.path)
         p, m, q = u.path, self.command, {k: v[0] for k, v in parse_qs(u.query).items()}
+        if p.startswith("/wp-json/mcp-hub/v1/newsletters") and NEWS_PLUGIN[0]:
+            return self.newsletters(p[len("/wp-json/mcp-hub/v1/newsletters"):], m, q, json.loads(raw) if raw else {})
         if not p.startswith("/wp-json/wp/v2"):
             return self.out(404, {"code": "rest_no_route"})
         p = p[len("/wp-json/wp/v2"):]
@@ -151,6 +163,46 @@ class H(BaseHTTPRequestHandler):
             md.update({k: v for k, v in body.items() if k in ("alt_text", "title", "caption")})
             return self.out(200, {"id": md["id"], "source_url": f"https://blog.example.de/wp-content/uploads/{md['name']}"})
         return self.out(404, {"code": "rest_no_route", "message": "Keine Route."})
+
+    def newsletters(self, p, m, q, body):
+        """Verhält sich wie wordpress-plugin/mcp-hub-mailpoet."""
+        def fail(msg, code=409):
+            return self.out(code, {"code": "mcp_hub_mailpoet", "message": msg})
+
+        def show(n):
+            return dict(n, lists=[{"id": i, "name": LISTS[i]} for i in n["lists"]], updated_at="2026-12-20T10:00:00", sender_name="Max Muster",
+                        sender_address="news@example.org", reply_to_address="", post_content=None, preview_url=f"https://blog.example.de/?n={n['id']}",
+                        version=str(hash(json.dumps([n[k] for k in ("subject", "preheader", "body", "lists")]))))
+        if p == "":
+            if m == "GET":
+                rows = [show(n) for n in sorted(NEWS.values(), key=lambda n: -n["id"]) if q.get("status", "all") in ("all", n["status"]) and n["status"] != "trash"]
+                return self.out(200, {"newsletters": rows[:int(q.get("limit", 30))], "total": len(rows), "timezone": "Europe/Berlin", "now": "2026-12-26T12:00:00",
+                                      "lists": [{"id": k, "name": v, "type": "default", "subscribed": 12} for k, v in LISTS.items()]})
+            NEXT[0] += 1
+            NEWS[NEXT[0]] = {"id": NEXT[0], "subject": body["subject"], "preheader": body.get("preheader", ""), "status": "draft", "scheduled_at": None,
+                             "sent_at": None, "lists": body["list_ids"], "editor": "classic", "body": body["body"]}
+            return self.out(200, show(NEWS[NEXT[0]]))
+        mm = re.fullmatch(r"/(\d+)(?:/(schedule|unschedule))?", p)
+        n = NEWS.get(int(mm[1]))
+        if not n or n["status"] == "trash":
+            return fail("Gibt es nicht.", 404)
+        if m == "GET":
+            return self.out(200, show(n))
+        if mm[2] == "unschedule":
+            if n["status"] != "scheduled":
+                return fail("Nicht eingeplant.")
+            n.update(status="draft", scheduled_at=None)
+        elif n["status"] != "draft":
+            return fail("Nur Entwürfe. Bitte zuerst die Einplanung aufheben.")
+        elif mm[2] == "schedule":
+            if body["version"] != show(n)["version"]:
+                return fail("Seit der Vorschau geändert.")
+            n.update(status="scheduled", scheduled_at=body["at"] + ":00")
+        elif m == "DELETE":
+            n["status"] = "trash"
+        else:
+            n.update({"lists" if k == "list_ids" else k: v for k, v in body.items()})
+        return self.out(200, show(n))
 
     def admin_routes(self, p, m, q, body):
         needs_admin = re.match(r"/(settings|menus|menu-items|menu-locations|templates|template-parts|global-styles|themes|widgets|sidebars|plugins|navigation)", p)
