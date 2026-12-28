@@ -35,3 +35,7 @@ Danach darf der Ordner weg. Newsletter und Einplanungen bleiben in MailPoet, wie
 
 Das Plugin ruft interne Klassen von MailPoet auf (`API\JSON\v1\Newsletters` und `SendingQueue`). Ändern die sich, melden
 die Werkzeuge einen Fehler. Vor dem Einplanen liest das Plugin den gespeicherten Termin zurück und bricht sonst ab.
+
+## Lizenz
+
+GPL-2.0-or-later ([Text](../LICENSES/GPL-2.0.txt)), anders als der Hub selbst (MIT).
