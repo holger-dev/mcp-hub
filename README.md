@@ -135,3 +135,12 @@ Einzelheiten anders verhalten. Deshalb beim ersten Dienst mit Lesen beginnen.
 - Mail-Anhänge werden aufgelistet, aber nicht geöffnet oder verschickt.
 - Anmeldung mit Passkey gibt es noch nicht (Passwort plus TOTP).
 - Konten, die nur OAuth zulassen (z. B. Microsoft 365 ohne App-Passwort), lassen sich nicht anbinden.
+
+## Lizenz
+
+Der MCP-Hub steht unter der [MIT-Lizenz](LICENSE), Copyright (c) 2026 Holger Heidkamp. Zwei Teile stehen unter der
+GNU GPL ([Text](LICENSES/GPL-2.0.txt)) und gehören nicht zum laufenden Hub:
+
+- `wordpress-plugin/mcp-hub-mailpoet/`: GPL-2.0-or-later, weil es als Plugin in WordPress und MailPoet läuft.
+- `tests/php/inc/class.dispatcher.php` und `class.signal.php`: Dateien aus osTicket 1.17.7, Copyright (c) 2006-2013
+  osTicket, GPL. Sie dienen nur als Testhilfe.
